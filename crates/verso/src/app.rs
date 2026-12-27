@@ -1485,7 +1485,25 @@ impl App {
             && let Some(services) = &self.services
         {
             let config = crate::zen::Config::load(&services.store);
-            if config.sleep_screen.enabled {
+            let mut drew_custom_art = false;
+            if config.sleep_screen.source != crate::zen::sleep_screen::SleepSource::Default
+                && let Some(img) = crate::zen::sleep_screen::pick_background_image(
+                    &services.store,
+                    &config.sleep_screen,
+                    cover_w,
+                    cover_h,
+                )
+            {
+                let img = match self.orientation {
+                    Orientation::Landscape => img.rotate90(),
+                    Orientation::LandscapeFlipped => img.rotate270(),
+                    Orientation::Portrait | Orientation::PortraitFlipped => img,
+                };
+                self.canvas.fill(0);
+                img.blit(&mut self.canvas, bounds);
+                drew_custom_art = true;
+            }
+            if config.sleep_screen.enabled && (!drew_custom_art || config.sleep_screen.overlay_on_art) {
                 let ctx = crate::zen::sleep_screen::SleepContext::collect(
                     &services.store,
                     self.battery,

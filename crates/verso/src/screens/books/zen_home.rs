@@ -274,16 +274,15 @@ fn plain(html: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// A line for Home, and who said it (or the book it was highlighted in).
+/// A line for Home, and who said it.
 #[derive(Clone, Debug)]
 struct Quote {
     text: String,
     from: String,
-    book: Option<Book>,
 }
 /// Quotes from the chosen sources: the day's own first, then others.
 fn quotes(store: &Store, config: &Config, day: u64) -> Vec<Quote> {
-    let line = |text: &str, from: &str| Quote { text: text.trim().into(), from: from.trim().into(), book: None };
+    let line = |text: &str, from: &str| Quote { text: text.trim().into(), from: from.trim().into() };
     let mut all = Vec::new();
     if config.quote_own {
         all.extend(crate::zen::import::own_quotes(store).iter().map(|(text, from)| line(text, from)));
@@ -292,7 +291,6 @@ fn quotes(store: &Store, config: &Config, day: u64) -> Vec<Quote> {
         all.extend(highlights::all(store).into_iter().map(|h| Quote {
             text: h.text.split_whitespace().collect::<Vec<_>>().join(" "),
             from: h.book.as_ref().map(|b| b.metadata.title.clone()).unwrap_or_default(),
-            book: h.book,
         }));
     }
     if config.quote_bundled || all.is_empty() {
@@ -906,12 +904,14 @@ impl Books {
             return Some(self.open_tab(tab, cx));
         }
         let facts = &self.zen.as_ref()?.facts;
-        let (quote, random) = (facts.quotes.get(self.zen.as_ref()?.quote).cloned(), facts.random.clone());
+        let random = facts.random.clone();
         match widget? {
             Widget::Stats | Widget::Goal => return Some(self.open_tab(Tab::Stats, cx)),
             Widget::Quote => {
-                if let Some(book) = quote.and_then(|q| q.book).filter(|b| b.available) {
-                    self.open(book.id, cx);
+                if let Some(zen) = &mut self.zen {
+                    let n = zen.facts.quotes.len().max(1);
+                    zen.quote = (zen.quote + 1) % n;
+                    cx.redraw();
                 }
             }
             Widget::Random => {
@@ -1205,6 +1205,9 @@ impl Books {
             cx.redraw();
         }
         if refresh_kindle && self.reader.is_none() && self.navigation.browse == Browse::Kindle {
+            if let Some(err) = self.zen.as_ref().and_then(|z| z.kindle_error.clone()) {
+                cx.toast(format!("Kindle Library: {err}"), None);
+            }
             self.refresh(cx.theme);
             cx.redraw();
         }

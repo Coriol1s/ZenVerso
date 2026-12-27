@@ -449,6 +449,13 @@ fn find_kindle_java() -> Option<PathBuf> {
 // overflow chains, and optional `-wal` write-ahead log frames).
 // ============================================================================
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TextEncoding {
+    Utf8,
+    Utf16Le,
+    Utf16Be,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum SqlVal {
     Null,
@@ -487,6 +494,7 @@ struct SqliteReadOnly {
     data: Vec<u8>,
     page_size: usize,
     usable_size: usize,
+    encoding: TextEncoding,
     wal_pages: HashMap<u32, Vec<u8>>,
 }
 
@@ -500,6 +508,12 @@ impl SqliteReadOnly {
         let reserved = usize::from(data[20]);
         let usable_size = page_size.saturating_sub(reserved);
         ensure!(usable_size >= 480, "invalid SQLite usable page size");
+        let enc_raw = u32::from_be_bytes([data[56], data[57], data[58], data[59]]);
+        let encoding = match enc_raw {
+            2 => TextEncoding::Utf16Le,
+            3 => TextEncoding::Utf16Be,
+            _ => TextEncoding::Utf8,
+        };
 
         let wal_path = PathBuf::from(format!("{}-wal", path.display()));
         let wal_pages = if wal_path.is_file() {
@@ -507,7 +521,7 @@ impl SqliteReadOnly {
         } else {
             HashMap::new()
         };
-        Ok(Self { data, page_size, usable_size, wal_pages })
+        Ok(Self { data, page_size, usable_size, encoding, wal_pages })
     }
 
     fn page(&self, num: u32) -> Result<&[u8]> {
@@ -610,7 +624,7 @@ impl SqliteReadOnly {
                         self.assemble_overflow(body, local, p).ok()
                     };
                     if let Some(payload) = payload
-                        && let Ok(row) = parse_record(&payload)
+                        && let Ok(row) = parse_record(&payload, self.encoding)
                     {
                         out.push(row);
                     }
@@ -698,7 +712,21 @@ fn read_varint(bytes: &[u8]) -> Option<(u64, usize)> {
     None
 }
 
-fn parse_record(payload: &[u8]) -> Result<Vec<SqlVal>> {
+fn decode_sql_text(bytes: &[u8], encoding: TextEncoding) -> String {
+    match encoding {
+        TextEncoding::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
+        TextEncoding::Utf16Le => {
+            let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).collect();
+            String::from_utf16_lossy(&units)
+        }
+        TextEncoding::Utf16Be => {
+            let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|&c| u16::from_be_bytes(c)).collect();
+            String::from_utf16_lossy(&units)
+        }
+    }
+}
+
+fn parse_record(payload: &[u8], encoding: TextEncoding) -> Result<Vec<SqlVal>> {
     let (hdr_len_u64, mut pos) = read_varint(payload).context("record header varint")?;
     let hdr_len = hdr_len_u64 as usize;
     ensure!(hdr_len <= payload.len() && hdr_len >= pos, "invalid record header length");
@@ -754,7 +782,7 @@ fn parse_record(payload: &[u8]) -> Result<Vec<SqlVal>> {
             n if n >= 13 && n % 2 == 1 => {
                 let len = ((n - 13) / 2) as usize;
                 let b = take_bytes(payload, &mut data_pos, len)?;
-                SqlVal::Text(String::from_utf8_lossy(b).into_owned())
+                SqlVal::Text(decode_sql_text(b, encoding))
             }
             _ => SqlVal::Null,
         };
@@ -770,14 +798,53 @@ fn take_bytes<'a>(buf: &'a [u8], pos: &mut usize, len: usize) -> Result<&'a [u8]
     Ok(slice)
 }
 
+fn strip_sql_comments(sql: &str) -> String {
+    let bytes = sql.as_bytes();
+    let mut out = String::with_capacity(sql.len());
+    let mut i = 0;
+    let mut in_quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_quote {
+            out.push(b as char);
+            if b == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(b, b'\'' | b'"' | b'`') {
+            in_quote = Some(b);
+            out.push(b as char);
+            i += 1;
+        } else if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            out.push(' ');
+        } else {
+            out.push(b as char);
+            i += 1;
+        }
+    }
+    out
+}
+
 /// Extracts ordered column names from a `CREATE TABLE ... (col1 TYPE, col2 TYPE, ...)` DDL.
 fn parse_create_table_columns(sql: &str) -> Vec<String> {
-    let Some(open) = sql.find('(') else { return Vec::new() };
-    let Some(close) = sql.rfind(')') else { return Vec::new() };
+    let clean = strip_sql_comments(sql);
+    let Some(open) = clean.find('(') else { return Vec::new() };
+    let Some(close) = clean.rfind(')') else { return Vec::new() };
     if close <= open {
         return Vec::new();
     }
-    let body = &sql[open + 1..close];
+    let body = &clean[open + 1..close];
     let mut cols = Vec::new();
     let mut depth = 0i32;
     let mut in_quote: Option<char> = None;
@@ -835,7 +902,7 @@ mod tests {
 
     #[test]
     fn parses_create_table_columns_and_credits() {
-        let ddl = "CREATE TABLE Entries (p_uuid TEXT PRIMARY KEY, \"p_titles_0_nominal\" TEXT, j_credits TEXT, p_percentFinished REAL, CHECK (p_uuid != ''))";
+        let ddl = "CREATE TABLE Entries (\n-- id\np_uuid TEXT PRIMARY KEY, \"p_titles_0_nominal\" TEXT, j_credits TEXT, p_percentFinished REAL, CHECK (p_uuid != ''))";
         let cols = parse_create_table_columns(ddl);
         assert_eq!(cols, vec!["p_uuid", "p_titles_0_nominal", "j_credits", "p_percentFinished"]);
 
@@ -846,13 +913,14 @@ mod tests {
     #[test]
     fn reads_real_sqlite_cc_db_read_only() {
         let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("cc.db");
-        let status = Command::new("python3")
-            .args([
-                "-c",
+        // Verify both UTF-8 and UTF-16le (Kindle /var/local/cc.db uses UTF-16le).
+        for (name, encoding) in [("cc-utf8.db", "UTF-8"), ("cc-utf16le.db", "UTF-16le")] {
+            let db_path = dir.path().join(name);
+            let script = format!(
                 r#"
 import sqlite3, sys
 con = sqlite3.connect(sys.argv[1])
+con.execute("PRAGMA encoding = '{encoding}'")
 con.execute("""
 CREATE TABLE Entries (
     p_uuid TEXT PRIMARY KEY,
@@ -876,7 +944,7 @@ CREATE TABLE Entries (
 con.execute("""
 INSERT INTO Entries VALUES (
     'u-1', 'Entry:Item', 1, 0, '/mnt/us/documents/Dune.kfx', 'Dune', 'dune',
-    '[{"name":{"display":"Frank Herbert"},"kind":"Author"}]',
+    '[{{"name":{{"display":"Frank Herbert"}},"kind":"Author"}}]',
     'application/x-kfx-ebook', 'B000DUNE', 1, 123456, 123456,
     '/mnt/us/system/thumbnails/dune.jpg', 42.5, 1700000000
 )
@@ -889,20 +957,22 @@ INSERT INTO Entries VALUES (
 """)
 con.commit()
 con.close()
-"#,
-                &db_path.to_string_lossy(),
-            ])
-            .status();
-        if !status.is_ok_and(|s| s.success()) {
-            return;
+"#
+            );
+            let status = Command::new("python3")
+                .args(["-c", &script, &db_path.to_string_lossy()])
+                .status();
+            if !status.is_ok_and(|s| s.success()) {
+                return;
+            }
+            let entries = scan_db(&db_path).unwrap();
+            assert_eq!(entries.len(), 1, "encoding {encoding}");
+            assert_eq!(entries[0].uuid, "u-1");
+            assert_eq!(entries[0].title, "Dune");
+            assert_eq!(entries[0].authors, "Frank Herbert");
+            assert_eq!(entries[0].open_mode, OpenMode::Convert);
+            assert!((entries[0].percent_finished - 42.5).abs() < 0.01);
+            assert_eq!(entries[0].thumbnail_path.as_deref(), Some(Path::new("/mnt/us/system/thumbnails/dune.jpg")));
         }
-        let entries = scan_db(&db_path).unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].uuid, "u-1");
-        assert_eq!(entries[0].title, "Dune");
-        assert_eq!(entries[0].authors, "Frank Herbert");
-        assert_eq!(entries[0].open_mode, OpenMode::Convert);
-        assert!((entries[0].percent_finished - 42.5).abs() < 0.01);
-        assert_eq!(entries[0].thumbnail_path.as_deref(), Some(Path::new("/mnt/us/system/thumbnails/dune.jpg")));
     }
 }

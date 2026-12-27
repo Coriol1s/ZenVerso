@@ -14,12 +14,17 @@ const REPLY_LIMIT: u64 = 8 * 1024 * 1024;
 const BOOK_LIMIT: u64 = 256 * 1024 * 1024;
 const CONFIG_FILE: &str = "zen-zlibrary.json";
 
-/// Curated Z-Library EAPI domains tried during auto-discovery.
-pub const DEFAULT_DOMAINS: [&str; 5] = [
+/// Curated Z-Library EAPI domains tried during auto-discovery and fallback.
+pub const DEFAULT_DOMAINS: [&str; 10] = [
     "https://z-library.sk",
-    "https://z-lib.gd",
-    "https://z-library.ec",
     "https://1lib.sk",
+    "https://z-lib.gd",
+    "https://z-lib.fm",
+    "https://z-lib.gl",
+    "https://z-library.ec",
+    "https://z-lib.by",
+    "https://z-library.im",
+    "https://z-library.la",
     "https://singlelogin.re",
 ];
 
@@ -51,6 +56,8 @@ pub struct ZLibConfig {
     pub remix_userid: String,
     pub remix_userkey: String,
     pub email: String,
+    #[serde(default)]
+    pub password: String,
     pub language: String,
     pub format: String,
 }
@@ -63,6 +70,7 @@ impl Default for ZLibConfig {
             remix_userid: String::new(),
             remix_userkey: String::new(),
             email: String::new(),
+            password: String::new(),
             language: String::new(),
             format: "epub".to_owned(),
         }
@@ -74,6 +82,10 @@ impl ZLibConfig {
         !self.remix_userid.trim().is_empty() && !self.remix_userkey.trim().is_empty()
     }
 
+    pub fn has_email_password(&self) -> bool {
+        !self.email.trim().is_empty() && !self.password.is_empty()
+    }
+
     pub fn normalized_base(&self) -> String {
         normalize_base_url(&self.base_url)
     }
@@ -83,27 +95,56 @@ impl ZLibConfig {
     }
 
     /// Loads saved config; if unauthenticated, performs a read-only import from
-    /// `zenverso/data/koreader/` when KOReader Z-Library credentials exist.
+    /// `zenverso/data/koreader/` and `/mnt/us/koreader/` when KOReader Z-Library
+    /// credentials exist.
     pub fn load(store: &Store) -> Self {
         let path = Self::path(store);
         let mut cfg: Self =
             std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        if !cfg.has_auth()
-            && let Some(imported) = import_from_koreader(&host::home(store))
-        {
-            if !imported.remix_userid.is_empty() {
-                cfg.remix_userid = imported.remix_userid;
+        if !cfg.has_auth() {
+            let mut roots = vec![host::home(store)];
+            if let Some(ko) = host::koreader()
+                && !roots.contains(&ko)
+            {
+                roots.push(ko);
             }
-            if !imported.remix_userkey.is_empty() {
-                cfg.remix_userkey = imported.remix_userkey;
+            if let Some(storage) = crate::store::storage_root() {
+                let ko = storage.join("koreader");
+                if !roots.contains(&ko) {
+                    roots.push(ko);
+                }
             }
-            if !imported.base_url.is_empty() {
-                cfg.base_url = imported.base_url;
+            for root in roots {
+                if let Some(imported) = import_from_koreader(&root) {
+                    let mut changed = false;
+                    if !imported.remix_userid.is_empty() && cfg.remix_userid.is_empty() {
+                        cfg.remix_userid = imported.remix_userid;
+                        changed = true;
+                    }
+                    if !imported.remix_userkey.is_empty() && cfg.remix_userkey.is_empty() {
+                        cfg.remix_userkey = imported.remix_userkey;
+                        changed = true;
+                    }
+                    if !imported.base_url.is_empty() && cfg.base_url == DEFAULT_DOMAINS[0] {
+                        cfg.base_url = imported.base_url;
+                        changed = true;
+                    }
+                    if !imported.email.is_empty() && cfg.email.is_empty() {
+                        cfg.email = imported.email;
+                        changed = true;
+                    }
+                    if !imported.password.is_empty() && cfg.password.is_empty() {
+                        cfg.password = imported.password;
+                        changed = true;
+                    }
+                    if changed {
+                        let _ = cfg.save(store);
+                    }
+                    if cfg.has_auth() {
+                        break;
+                    }
+                }
             }
-            if !imported.email.is_empty() {
-                cfg.email = imported.email;
-            }
-            let _ = cfg.save(store);
         }
         cfg
     }
@@ -187,13 +228,13 @@ fn normalize_base_url(raw: &str) -> String {
 }
 
 fn api_client() -> Client {
-    Client::named("ZLibrary/1.11.4 (Android)", Duration::from_secs(15), Duration::from_secs(40), true)
+    Client::named("ZLibrary/1.11.4 (Android)", Duration::from_secs(12), Duration::from_secs(30), true)
 }
 
 fn auth_headers(cfg: &ZLibConfig) -> Vec<(String, String)> {
     let mut headers = vec![
         ("source".to_owned(), if cfg.source_header.is_empty() { "android".to_owned() } else { cfg.source_header.clone() }),
-        ("Accept".to_owned(), "application/json".to_owned()),
+        ("Accept".to_owned(), "application/json, text/javascript, */*; q=0.01".to_owned()),
     ];
     if cfg.has_auth() {
         let uid = cfg.remix_userid.trim();
@@ -209,25 +250,76 @@ fn header_refs(headers: &[(String, String)]) -> Vec<(&str, &str)> {
     headers.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect()
 }
 
+fn looks_like_bot_challenge(body: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&body[..body.len().min(4096)]);
+    if head.trim_start().starts_with('{') || head.trim_start().starts_with('[') {
+        return false;
+    }
+    ["Verifying your browser", "DiamWall", "/cdn-cgi/mitigation/", "__cf_chl", "Just a moment", "Checking your browser"]
+        .iter()
+        .any(|m| head.contains(m))
+}
+
+fn candidate_domains(cfg: &ZLibConfig) -> Vec<String> {
+    let mut out = vec![cfg.normalized_base()];
+    for d in DEFAULT_DOMAINS {
+        if !out.iter().any(|c| c == d) {
+            out.push(d.to_owned());
+        }
+    }
+    out
+}
+
 fn get_json(cfg: &ZLibConfig, path: &str) -> Result<serde_json::Value> {
-    let base = cfg.normalized_base();
-    let url = format!("{base}{path}");
     let headers = auth_headers(cfg);
     let refs = header_refs(&headers);
-    let ans = api_client().get_answer(&url, &refs, REPLY_LIMIT).map_err(|e| anyhow!("{e}"))?;
-    parse_eapi_json(&ans.body, ans.status)
+    let client = api_client();
+    let mut last_err = None;
+    for base in candidate_domains(cfg).into_iter().take(4) {
+        let url = format!("{base}{path}");
+        match client.get_answer(&url, &refs, REPLY_LIMIT) {
+            Ok(ans) => {
+                if looks_like_bot_challenge(&ans.body) {
+                    last_err = Some(anyhow!("domain {base} requires browser verification"));
+                    continue;
+                }
+                return parse_eapi_json(&ans.body, ans.status);
+            }
+            Err(e) => {
+                last_err = Some(anyhow!("{e}"));
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow!("could not reach Z-Library")))
 }
 
 fn post_form_json(cfg: &ZLibConfig, path: &str, form: &[(&str, &str)]) -> Result<serde_json::Value> {
-    let base = cfg.normalized_base();
-    let url = format!("{base}{path}");
     let headers = auth_headers(cfg);
     let refs = header_refs(&headers);
-    let ans = api_client().post_form_answer(&url, &refs, form, REPLY_LIMIT).map_err(|e| anyhow!("{e}"))?;
-    parse_eapi_json(&ans.body, ans.status)
+    let client = api_client();
+    let mut last_err = None;
+    for base in candidate_domains(cfg).into_iter().take(4) {
+        let url = format!("{base}{path}");
+        match client.post_form_answer(&url, &refs, form, REPLY_LIMIT) {
+            Ok(ans) => {
+                if looks_like_bot_challenge(&ans.body) {
+                    last_err = Some(anyhow!("domain {base} requires browser verification"));
+                    continue;
+                }
+                return parse_eapi_json(&ans.body, ans.status);
+            }
+            Err(e) => {
+                last_err = Some(anyhow!("{e}"));
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow!("could not reach Z-Library")))
 }
 
 fn parse_eapi_json(body: &[u8], status: u16) -> Result<serde_json::Value> {
+    if status == 429 {
+        bail!("Z-Library is rate-limiting searches right now (HTTP 429); try again shortly");
+    }
     let value: serde_json::Value = serde_json::from_slice(body)
         .with_context(|| format!("Z-Library returned HTTP {status} (not JSON)"))?;
     if value.get("success").and_then(|v| v.as_i64()) == Some(0)
@@ -238,6 +330,9 @@ fn parse_eapi_json(body: &[u8], status: u16) -> Result<serde_json::Value> {
             .or_else(|| value.get("message"))
             .and_then(|v| v.as_str())
             .unwrap_or("request rejected");
+        if msg.eq_ignore_ascii_case("Access denied") {
+            bail!("Z-Library requires sign-in (open Account & Filters above)");
+        }
         bail!("Z-Library: {msg}");
     }
     if status >= 400 {
@@ -246,37 +341,34 @@ fn parse_eapi_json(body: &[u8], status: u16) -> Result<serde_json::Value> {
     Ok(value)
 }
 
-/// Auto-discovers a reachable Z-Library EAPI domain using `/eapi/info/domains`
-/// and the fallback mirror list.
+/// Auto-discovers a reachable Z-Library EAPI domain using
+/// `/eapi/info/domains/singlelogin`, `/eapi/info/domains`, and the mirror list.
 pub fn discover_domain(cfg: &ZLibConfig) -> Result<String> {
-    let mut candidates = Vec::new();
-    let current = cfg.normalized_base();
-    candidates.push(current);
-    for d in DEFAULT_DOMAINS {
-        if !candidates.iter().any(|c| c == d) {
-            candidates.push(d.to_owned());
-        }
-    }
     let headers = auth_headers(cfg);
     let refs = header_refs(&headers);
     let client = api_client();
-    for base in candidates {
-        let url = format!("{base}/eapi/info/domains");
-        if let Ok(ans) = client.get_answer(&url, &refs, REPLY_LIMIT)
-            && ans.status < 400
-            && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&ans.body)
-        {
-            if let Some(domain) = val
-                .get("domains")
-                .and_then(|d| d.as_array())
-                .and_then(|arr| arr.iter().find_map(|item| item.get("domain").and_then(|s| s.as_str()).or_else(|| item.as_str())))
+    for base in candidate_domains(cfg) {
+        for ep in ["/eapi/info/domains/singlelogin", "/eapi/info/domains"] {
+            let url = format!("{base}{ep}");
+            if let Ok(ans) = client.get_answer(&url, &refs, REPLY_LIMIT)
+                && ans.status < 400
+                && !looks_like_bot_challenge(&ans.body)
+                && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&ans.body)
             {
-                return Ok(normalize_base_url(domain));
+                if let Some(domain) = val.get("domains").and_then(|d| d.as_array()).and_then(|arr| {
+                    arr.iter().find_map(|item| {
+                        item.get("domain")
+                            .and_then(|s| s.as_str())
+                            .or_else(|| item.as_str())
+                    })
+                }) {
+                    return Ok(normalize_base_url(domain));
+                }
+                return Ok(base);
             }
-            return Ok(base);
         }
     }
-    bail!("could not reach any Z-Library domain; set a custom base URL in Z-Library Account")
+    bail!("could not reach any Z-Library domain; set a custom base URL in Account & Filters")
 }
 
 /// Logs in with email + password via `POST /eapi/user/login` and returns an
@@ -290,6 +382,7 @@ pub fn login(cfg: &ZLibConfig, email: &str, password: &str) -> Result<ZLibConfig
     ensure!(!userid.is_empty() && !userkey.is_empty(), "Z-Library did not return credentials");
     let mut updated = cfg.clone();
     updated.email = email.trim().to_owned();
+    updated.password = password.to_owned();
     updated.remix_userid = userid;
     updated.remix_userkey = userkey;
     if let Some(domain) = val.get("domain").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
@@ -298,18 +391,29 @@ pub fn login(cfg: &ZLibConfig, email: &str, password: &str) -> Result<ZLibConfig
     Ok(updated)
 }
 
+fn ensure_session(cfg: &ZLibConfig) -> Result<ZLibConfig> {
+    if cfg.has_auth() {
+        return Ok(cfg.clone());
+    }
+    if cfg.has_email_password() {
+        return login(cfg, &cfg.email, &cfg.password);
+    }
+    bail!("Sign in to Z-Library first (tap Account & Filters above)")
+}
+
 pub fn search(cfg: &ZLibConfig, query: &str, page: u32) -> Result<Vec<BookItem>> {
     ensure!(!query.trim().is_empty(), "enter a search term");
+    let active = ensure_session(cfg)?;
     let page_str = page.max(1).to_string();
     let mut form: Vec<(&str, &str)> =
-        vec![("message", query.trim()), ("limit", "25"), ("page", &page_str), ("order", "bestmatch")];
-    if !cfg.language.is_empty() {
-        form.push(("languages[]", &cfg.language));
+        vec![("message", query.trim()), ("limit", "30"), ("page", &page_str), ("order", "bestmatch")];
+    if !active.language.is_empty() {
+        form.push(("languages[0]", &active.language));
     }
-    if !cfg.format.is_empty() {
-        form.push(("extensions[]", &cfg.format));
+    if !active.format.is_empty() {
+        form.push(("extensions[0]", &active.format));
     }
-    let val = post_form_json(cfg, "/eapi/book/search", &form)?;
+    let val = post_form_json(&active, "/eapi/book/search", &form)?;
     Ok(parse_books(&val))
 }
 
@@ -319,37 +423,37 @@ pub fn most_popular(cfg: &ZLibConfig) -> Result<Vec<BookItem>> {
 }
 
 pub fn recommended(cfg: &ZLibConfig) -> Result<Vec<BookItem>> {
-    ensure!(cfg.has_auth(), "sign in to Z-Library to view recommendations");
-    let val = get_json(cfg, "/eapi/user/book/recommended")?;
+    let active = ensure_session(cfg)?;
+    let val = get_json(&active, "/eapi/user/book/recommended")?;
     Ok(parse_books(&val))
 }
 
 pub fn favorites(cfg: &ZLibConfig, page: u32) -> Result<Vec<BookItem>> {
-    ensure!(cfg.has_auth(), "sign in to Z-Library to view saved books");
+    let active = ensure_session(cfg)?;
     let path = format!("/eapi/user/book/saved?page={}&limit=25", page.max(1));
-    let val = get_json(cfg, &path)?;
+    let val = get_json(&active, &path)?;
     Ok(parse_books(&val))
 }
 
 pub fn booklists(cfg: &ZLibConfig) -> Result<Vec<Booklist>> {
-    ensure!(cfg.has_auth(), "sign in to Z-Library to view booklists");
-    let val = get_json(cfg, "/eapi/user/booklist?limit=30")?;
+    let active = ensure_session(cfg)?;
+    let val = get_json(&active, "/eapi/user/booklist?limit=30")?;
     Ok(parse_booklists(&val))
 }
 
 pub fn booklist_books(cfg: &ZLibConfig, list: &Booklist) -> Result<Vec<BookItem>> {
-    ensure!(cfg.has_auth(), "sign in to Z-Library to view booklists");
+    let active = ensure_session(cfg)?;
     let path = format!("/eapi/booklist/{}/{}/get-books?limit=30", list.id, list.hash);
-    let val = get_json(cfg, &path)?;
+    let val = get_json(&active, &path)?;
     Ok(parse_books(&val))
 }
 
 /// Resolves the download link via `/eapi/book/{id}/{hash}/file`, downloads the
 /// file, and writes it atomically into `dir`.
 pub fn download(cfg: &ZLibConfig, book: &BookItem, dir: &Path) -> Result<PathBuf> {
-    ensure!(cfg.has_auth(), "sign in to Z-Library before downloading");
+    let active = ensure_session(cfg)?;
     let path = format!("/eapi/book/{}/{}/file", book.id, book.hash);
-    let val = get_json(cfg, &path)?;
+    let val = get_json(&active, &path)?;
     let link = val
         .get("file")
         .and_then(|f| f.get("downloadLink"))
@@ -430,10 +534,13 @@ pub fn parse_booklists(val: &serde_json::Value) -> Vec<Booklist> {
         .collect()
 }
 
-/// Read-only import of Z-Library credentials from `zenverso/data/koreader/`
-/// (supports JSON and Lua table config files written by KOReader Z-Library plugins).
+/// Read-only import of Z-Library credentials from a KOReader home directory
+/// (supports `ZlibraryKO/zlibrary.koplugin`'s `settings/zlibrary.lua`,
+/// `plugins/zlibrary.koplugin/zlibrary_credentials.lua`, `settings.reader.lua`,
+/// and JSON/Lua variants).
 pub fn import_from_koreader(ko_home: &Path) -> Option<ZLibConfig> {
     let candidates = [
+        ko_home.join("plugins/zlibrary.koplugin/zlibrary_credentials.lua"),
         ko_home.join("settings/zlibrary.lua"),
         ko_home.join("settings/zlibrary.json"),
         ko_home.join("settings/zlibrary_settings.lua"),
@@ -455,29 +562,46 @@ fn parse_imported_credentials(raw: &str) -> Option<ZLibConfig> {
     // JSON first
     if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) {
         let obj = val.get("zlibrary").unwrap_or(&val);
-        let uid = first_json_str(obj, &["remix_userid", "userid", "user_id"]);
-        let key = first_json_str(obj, &["remix_userkey", "userkey", "user_key"]);
-        if !uid.is_empty() && !key.is_empty() {
+        let uid = first_json_str(obj, &["zlib_user_id", "userId", "remix_userid", "userid", "user_id"]);
+        let key = first_json_str(obj, &["zlib_user_key", "userKey", "remix_userkey", "userkey", "user_key"]);
+        let email = first_json_str(obj, &["zlibrary_username", "email", "zlibrary_email"]);
+        let password = first_json_str(obj, &["zlibrary_password", "password"]);
+        if (!uid.is_empty() && !key.is_empty()) || (!email.is_empty() && !password.is_empty()) {
+            let domain = first_json_str(obj, &["zlibrary_base_url", "baseUrl", "base_url", "domain", "endpoint", "mirror"]);
             return Some(ZLibConfig {
-                base_url: normalize_base_url(&first_json_str(obj, &["base_url", "domain", "endpoint", "mirror"])),
+                base_url: if domain.is_empty() { DEFAULT_DOMAINS[0].to_owned() } else { normalize_base_url(&domain) },
                 remix_userid: uid,
                 remix_userkey: key,
-                email: first_json_str(obj, &["email"]),
+                email,
+                password,
                 ..ZLibConfig::default()
             });
         }
     }
-    // Lua table fallback (`["remix_userid"] = "123"`, `remix_userid = "123"`, etc.)
-    let uid = extract_lua_field(raw, &["remix_userid", "userid", "user_id"]);
-    let key = extract_lua_field(raw, &["remix_userkey", "userkey", "user_key"]);
-    if !uid.is_empty() && !key.is_empty() {
-        let domain = extract_lua_field(raw, &["base_url", "domain", "endpoint", "mirror", "zlibrary_url"]);
-        let email = extract_lua_field(raw, &["email", "zlibrary_email"]);
+    // Strip Lua `--` line comments so commented template lines in `zlibrary_credentials.lua` are ignored.
+    let uncommented: String = raw
+        .lines()
+        .map(|line| {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("--") { "" } else { line }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let uid = extract_lua_field(&uncommented, &["zlib_user_id", "userId", "remix_userid", "userid", "user_id"]);
+    let key = extract_lua_field(&uncommented, &["zlib_user_key", "userKey", "remix_userkey", "userkey", "user_key"]);
+    let email = extract_lua_field(&uncommented, &["zlibrary_username", "email", "zlibrary_email"]);
+    let password = extract_lua_field(&uncommented, &["zlibrary_password", "password"]);
+    if (!uid.is_empty() && !key.is_empty()) || (!email.is_empty() && !password.is_empty()) {
+        let domain = extract_lua_field(
+            &uncommented,
+            &["zlibrary_base_url", "baseUrl", "base_url", "domain", "endpoint", "mirror", "zlibrary_url"],
+        );
         return Some(ZLibConfig {
             base_url: if domain.is_empty() { DEFAULT_DOMAINS[0].to_owned() } else { normalize_base_url(&domain) },
             remix_userid: uid,
             remix_userkey: key,
             email,
+            password,
             ..ZLibConfig::default()
         });
     }
@@ -592,6 +716,16 @@ mod tests {
         .unwrap();
         assert_eq!(json_cfg.remix_userid, "777");
         assert_eq!(json_cfg.remix_userkey, "tok");
+
+        // Official ZlibraryKO/zlibrary.koplugin keys + commented template lines
+        let ko_cfg = parse_imported_credentials(
+            "-- [\"zlib_user_id\"] = \"ignored\"\nreturn {\n  [\"zlib_user_id\"] = \"55511\",\n  [\"zlib_user_key\"] = \"livekey\",\n  [\"zlibrary_base_url\"] = \"https://1lib.sk\",\n  [\"zlibrary_username\"] = \"reader@example.com\",\n}\n",
+        )
+        .unwrap();
+        assert_eq!(ko_cfg.remix_userid, "55511");
+        assert_eq!(ko_cfg.remix_userkey, "livekey");
+        assert_eq!(ko_cfg.base_url, "https://1lib.sk");
+        assert_eq!(ko_cfg.email, "reader@example.com");
     }
 
     #[test]

@@ -328,6 +328,7 @@ impl Online {
                 self.zlib_section = ZLibSection::Search;
                 self.zlib_list_title = None;
                 self.zlib_books = None;
+                cx.toast("Searching Z-Library…", None);
                 let (cfg, q) = (self.zlib.clone(), words.to_owned());
                 self.start_wifi_job("zlibrary search", move || {
                     Done::ZLibBooks(ZLibSection::Search, zlibrary::search(&cfg, &q, 1))
@@ -336,6 +337,7 @@ impl Online {
             OnlineTab::Annas => {
                 self.annas_settings = false;
                 self.annas_results = None;
+                cx.toast("Searching Anna's Archive…", None);
                 let (cfg, q) = (self.annas.clone(), words.to_owned());
                 self.start_wifi_job("annas search", move || Done::AnnasSearch(annas::search(&cfg, &q)));
             }
@@ -463,50 +465,6 @@ impl Online {
     }
 
     fn rows_zlib(&self, rows: &mut Vec<Row>, items: &mut Vec<Item>) {
-        let status = if self.zlib.has_auth() {
-            if self.zlib.email.is_empty() {
-                format!("Signed in (ID {}) · {}", self.zlib.remix_userid, self.zlib.normalized_base())
-            } else {
-                format!("{} · {}", self.zlib.email, self.zlib.normalized_base())
-            }
-        } else {
-            format!("Not signed in · {}", self.zlib.normalized_base())
-        };
-        rows.push(
-            Row::new(if self.zlib_account { "‹ Back to Z-Library books" } else { "Account & domain settings" })
-                .sub(status)
-                .icon(Icon::ZenGear)
-                .chevron(),
-        );
-        items.push(Item::ZLibAccountToggle);
-
-        if self.zlib_account {
-            rows.push(Row::new("Sign in with email & password").sub("POST /eapi/user/login").chevron());
-            items.push(Item::ZLibEdit(Prompt::ZLibEmail));
-            rows.push(
-                Row::new("Set remix_userid")
-                    .sub("Manual auth token (also auto-imported from KOReader)")
-                    .value(if self.zlib.remix_userid.is_empty() { "Not set" } else { &self.zlib.remix_userid }),
-            );
-            items.push(Item::ZLibEdit(Prompt::ZLibUserId));
-            rows.push(
-                Row::new("Set remix_userkey")
-                    .sub("Manual auth key")
-                    .value(if self.zlib.remix_userkey.is_empty() { "Not set" } else { "Configured" }),
-            );
-            items.push(Item::ZLibEdit(Prompt::ZLibUserKey));
-            rows.push(Row::new("Base URL").sub(self.zlib.normalized_base()).chevron());
-            items.push(Item::ZLibEdit(Prompt::ZLibBaseUrl));
-            rows.push(Row::new("Auto-discover working domain").sub("Checks /eapi/info/domains and mirrors").icon(Icon::Globe));
-            items.push(Item::ZLibDiscover);
-            if self.zlib.has_auth() {
-                rows.push(Row::new("Sign out").sub("Clears saved Z-Library credentials in ZenVerso"));
-                items.push(Item::ZLibLogout);
-            }
-            return;
-        }
-
-        // Section switcher + filters
         let lang_label = zlibrary::LANGUAGES
             .iter()
             .find(|(k, _)| *k == self.zlib.language)
@@ -515,25 +473,84 @@ impl Online {
             .iter()
             .find(|(k, _)| *k == self.zlib.format)
             .map_or("Any format", |(_, l)| *l);
-        rows.push(Row::new("Language filter").value(lang_label));
-        items.push(Item::ZLibCycleLang);
-        rows.push(Row::new("Format filter").value(fmt_label));
-        items.push(Item::ZLibCycleFormat);
+        let sec_label = match self.zlib_section {
+            ZLibSection::Search => "Search",
+            ZLibSection::Popular => "Most Popular",
+            ZLibSection::Recommended => "Recommended",
+            ZLibSection::Favorites => "Saved / Favorites",
+            ZLibSection::Booklists => "Booklists",
+        };
+        let auth_short = if self.zlib.has_auth() {
+            if self.zlib.email.is_empty() {
+                format!("ID {}", self.zlib.remix_userid)
+            } else {
+                self.zlib.email.clone()
+            }
+        } else if self.zlib.has_email_password() {
+            format!("{} (auto-login)", self.zlib.email)
+        } else {
+            "Not signed in".to_owned()
+        };
 
-        for sec in ZLibSection::ALL {
-            let label = format!(
-                "{}{}",
-                if sec == self.zlib_section { "● " } else { "" },
-                match sec {
-                    ZLibSection::Search => "Search results",
-                    ZLibSection::Popular => "Most Popular",
-                    ZLibSection::Recommended => "Recommended for you",
-                    ZLibSection::Favorites => "My Books — Saved / Favorites",
-                    ZLibSection::Booklists => "My Books — Booklists",
-                }
+        rows.push(
+            Row::new(if self.zlib_account {
+                "‹ Back to Z-Library results".to_owned()
+            } else {
+                format!("{sec_label} · {fmt_label} · {lang_label}")
+            })
+            .sub(if self.zlib_account {
+                format!("{auth_short} · {}", self.zlib.normalized_base())
+            } else {
+                format!("{auth_short} · Tap for sections, filters & account")
+            })
+            .icon(Icon::ZenGear)
+            .chevron(),
+        );
+        items.push(Item::ZLibAccountToggle);
+
+        if self.zlib_account {
+            for sec in ZLibSection::ALL {
+                let label = format!(
+                    "{}{}",
+                    if sec == self.zlib_section { "● " } else { "" },
+                    match sec {
+                        ZLibSection::Search => "Search results",
+                        ZLibSection::Popular => "Most Popular",
+                        ZLibSection::Recommended => "Recommended for you",
+                        ZLibSection::Favorites => "My Books — Saved / Favorites",
+                        ZLibSection::Booklists => "My Books — Booklists",
+                    }
+                );
+                rows.push(Row::new(label).chevron());
+                items.push(Item::ZLibSectionPick(sec));
+            }
+            rows.push(Row::new("Language filter").value(lang_label));
+            items.push(Item::ZLibCycleLang);
+            rows.push(Row::new("Format filter").value(fmt_label));
+            items.push(Item::ZLibCycleFormat);
+            rows.push(Row::new("Sign in with email & password").sub("POST /eapi/user/login").chevron());
+            items.push(Item::ZLibEdit(Prompt::ZLibEmail));
+            rows.push(
+                Row::new("Set remix_userid")
+                    .sub("Manual session token (auto-imported from KOReader)")
+                    .value(if self.zlib.remix_userid.is_empty() { "Not set" } else { &self.zlib.remix_userid }),
             );
-            rows.push(Row::new(label).chevron());
-            items.push(Item::ZLibSectionPick(sec));
+            items.push(Item::ZLibEdit(Prompt::ZLibUserId));
+            rows.push(
+                Row::new("Set remix_userkey")
+                    .sub("Manual session key")
+                    .value(if self.zlib.remix_userkey.is_empty() { "Not set" } else { "Configured" }),
+            );
+            items.push(Item::ZLibEdit(Prompt::ZLibUserKey));
+            rows.push(Row::new("Base URL").sub(self.zlib.normalized_base()).chevron());
+            items.push(Item::ZLibEdit(Prompt::ZLibBaseUrl));
+            rows.push(Row::new("Auto-discover working domain").sub("Checks /eapi/info/domains/singlelogin & mirrors").icon(Icon::Globe));
+            items.push(Item::ZLibDiscover);
+            if self.zlib.has_auth() || self.zlib.has_email_password() {
+                rows.push(Row::new("Sign out").sub("Clears saved Z-Library credentials in ZenVerso"));
+                items.push(Item::ZLibLogout);
+            }
+            return;
         }
 
         if self.zlib_section == ZLibSection::Booklists && self.zlib_list_title.is_none() {
@@ -573,16 +590,42 @@ impl Online {
 
         match &self.zlib_books {
             None if !self.jobs.is_empty() => {
-                rows.push(Row::new("Loading from Z-Library…").dim());
+                rows.push(Row::new("Searching Z-Library…").dim());
                 items.push(Item::Note);
             }
-            None => {}
+            None => {
+                if !self.zlib.has_auth() && !self.zlib.has_email_password() {
+                    rows.push(
+                        Row::new("Sign in to search & download")
+                            .sub("Tap here to sign in with email/password or set remix_userid/key")
+                            .icon(Icon::ZenGear)
+                            .chevron(),
+                    );
+                    items.push(Item::ZLibAccountToggle);
+                }
+                rows.push(
+                    Row::new("Browse Most Popular")
+                        .sub("Works even without signing in")
+                        .icon(Icon::BookOpen)
+                        .chevron(),
+                );
+                items.push(Item::ZLibSectionPick(ZLibSection::Popular));
+            }
             Some(Err(e)) => {
                 rows.push(Row::new("Z-Library error").sub(e.clone()).dim());
                 items.push(Item::Note);
+                if !self.zlib.has_auth() {
+                    rows.push(
+                        Row::new("Open Account & domain settings")
+                            .sub("Sign in or auto-discover a working domain")
+                            .icon(Icon::ZenGear)
+                            .chevron(),
+                    );
+                    items.push(Item::ZLibAccountToggle);
+                }
             }
             Some(Ok(books)) if books.is_empty() => {
-                rows.push(Row::new("No books found").dim());
+                rows.push(Row::new("No books found").sub("Try another search term or change filters above").dim());
                 items.push(Item::Note);
             }
             Some(Ok(books)) => {
@@ -596,16 +639,34 @@ impl Online {
 
     fn rows_annas(&self, rows: &mut Vec<Row>, items: &mut Vec<Item>) {
         let mirror = self.annas_last_mirror.clone().unwrap_or_else(|| self.annas.current_mirror());
-        let key_note = if self.annas.supporter_key.is_empty() { "no supporter key" } else { "supporter key set" };
+        let key_note = if self.annas.supporter_key.is_empty() { "no key" } else { "supporter key" };
+        let lang_label = annas::LANGUAGES
+            .iter()
+            .find(|(k, _)| *k == self.annas.language)
+            .map_or("Any language", |(_, l)| *l);
+        let fmt_label = annas::FORMATS
+            .iter()
+            .find(|(k, _)| *k == self.annas.format)
+            .map_or("Any format", |(_, l)| *l);
         rows.push(
-            Row::new(if self.annas_settings { "‹ Back to Anna's results" } else { "Mirrors & supporter key" })
-                .sub(format!("{mirror} · {key_note}"))
-                .icon(Icon::ZenGear)
-                .chevron(),
+            Row::new(if self.annas_settings {
+                "‹ Back to Anna's results".to_owned()
+            } else {
+                format!("Filters & mirrors · {fmt_label} · {lang_label}")
+            })
+            .sub(format!("{} · {mirror} · {key_note}", self.annas.sort.label()))
+            .icon(Icon::ZenGear)
+            .chevron(),
         );
         items.push(Item::AnnasSettingsToggle);
 
         if self.annas_settings {
+            rows.push(Row::new("Language").value(lang_label));
+            items.push(Item::AnnasCycleLang);
+            rows.push(Row::new("Format").value(fmt_label));
+            items.push(Item::AnnasCycleFormat);
+            rows.push(Row::new("Sort").value(self.annas.sort.label()));
+            items.push(Item::AnnasCycleSort);
             rows.push(
                 Row::new("Switch active mirror")
                     .sub(format!(
@@ -628,27 +689,15 @@ impl Online {
             return;
         }
 
-        let lang_label = annas::LANGUAGES
-            .iter()
-            .find(|(k, _)| *k == self.annas.language)
-            .map_or("Any language", |(_, l)| *l);
-        let fmt_label = annas::FORMATS
-            .iter()
-            .find(|(k, _)| *k == self.annas.format)
-            .map_or("Any format", |(_, l)| *l);
-        rows.push(Row::new("Language").value(lang_label));
-        items.push(Item::AnnasCycleLang);
-        rows.push(Row::new("Format").value(fmt_label));
-        items.push(Item::AnnasCycleFormat);
-        rows.push(Row::new("Sort").value(self.annas.sort.label()));
-        items.push(Item::AnnasCycleSort);
-
         match &self.annas_results {
             None if !self.jobs.is_empty() => {
                 rows.push(Row::new("Searching Anna's Archive…").dim());
                 items.push(Item::Note);
             }
-            None => {}
+            None => {
+                rows.push(Row::new("Enter a title or author above to search").dim());
+                items.push(Item::Note);
+            }
             Some(Err(e)) => {
                 rows.push(Row::new("Anna's Archive error").sub(e.clone()).dim());
                 items.push(Item::Note);
@@ -800,6 +849,7 @@ impl Screen for Online {
             Some(Tapped::ZLibLogout) => {
                 self.zlib.remix_userid.clear();
                 self.zlib.remix_userkey.clear();
+                self.zlib.password.clear();
                 let _ = self.zlib.save(&self.store);
                 cx.toast("Signed out of Z-Library", None);
                 self.rows(cx.theme);
@@ -893,17 +943,26 @@ impl Screen for Online {
                     self.rows(cx.theme);
                 }
                 Done::ZLibBooks(_sec, res) => {
+                    if let Err(e) = &res {
+                        cx.toast(failed(e), None);
+                    }
                     self.zlib_books = Some(res.map_err(|e| failed(&e)));
+                    self.page.list.page = 0;
                     self.rows(cx.theme);
                 }
                 Done::ZLibLists(res) => {
+                    if let Err(e) = &res {
+                        cx.toast(failed(e), None);
+                    }
                     self.zlib_lists = Some(res.map_err(|e| failed(&e)));
+                    self.page.list.page = 0;
                     self.rows(cx.theme);
                 }
                 Done::ZLibLogin(Ok(cfg)) => {
                     self.zlib = cfg;
                     let _ = self.zlib.save(&self.store);
                     self.zlib_account = false;
+                    self.page.list.page = 0;
                     cx.toast("Signed in to Z-Library", Some(Icon::Check));
                     self.rows(cx.theme);
                 }
@@ -918,10 +977,13 @@ impl Screen for Online {
                 Done::AnnasSearch(Ok((books, mirror))) => {
                     self.annas_last_mirror = Some(mirror);
                     self.annas_results = Some(Ok(books));
+                    self.page.list.page = 0;
                     self.rows(cx.theme);
                 }
                 Done::AnnasSearch(Err(e)) => {
+                    cx.toast(failed(&e), None);
                     self.annas_results = Some(Err(failed(&e)));
+                    self.page.list.page = 0;
                     self.rows(cx.theme);
                 }
                 Done::Saved(Ok(path)) => {

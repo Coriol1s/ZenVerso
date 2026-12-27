@@ -1,0 +1,10 @@
+Fixes for Home quotes, Kindle Virtual Library, and Z-Library, plus an all-1,025 Pokémon greyscale Pokédex sleep screen.
+
+## New
+- Pokédex sleep screen (All 1,025 Pokémon, Gen I #0001 through Gen IX #1025) rendered at 1236×1648 in 16-level greyscale (~37 MB zip, under 100 MB) directly from *Tools* → *Custom sleep screen*. Includes one-tap Wi-Fi download, region/generation filter (All or Gen I–IX), Random / In order cycling, and full-screen rendering directly from the zip with zero FAT32 clutter.
+- Custom image folder sleep screen picker (*Tools* → *Custom sleep screen* → *Custom image folder*) discovering existing screensaver folders on the Kindle or letting you enter any path, with Random or In order playback.
+
+## Fixed
+- Home quotes: tapping the Quote widget on Home now cycles immediately to the next quote (matching ZenOS), in addition to swiping left/right.
+- Kindle Virtual Library: fixed `/var/local/cc.db` reading for Amazon's UTF-16LE SQLite 3 database encoding (which previously caused `Kindle Library` to report 0 books), stripped SQL comments from table DDL, and surfaced scan errors as toasts.
+- Z-Library: collapsed the 8 Page-1 control rows into a single compact header row so search status, errors, and results appear immediately on Page 1; added full credential auto-import for `ZlibraryKO/zlibrary.koplugin` (`zlib_user_id`, `zlib_user_key`, `zlibrary_base_url`, `zlibrary_credentials.lua`, and `/mnt/us/koreader/` read-only fallback); switched search parameters to 0-indexed `languages[0]`/`extensions[0]` with automatic mirror fallback and bot-challenge detection.

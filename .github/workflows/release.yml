@@ -49,3 +49,58 @@ jobs:
           gh release create "v$VERSION" "target/package/$VERSION"/* \
             --target "$GITHUB_SHA" --latest \
             --title "ZenVerso $VERSION" --notes-file "dist/release-notes/$VERSION.txt"
+
+  pokedex:
+    name: Build and publish Pokédex 1025 greyscale pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check if pokedex-1025 release exists
+        id: check
+        run: |
+          if gh release view "pokedex-1025" >/dev/null 2>&1; then
+            echo "pokedex-1025 already published."
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install Python deps
+        if: steps.check.outputs.build == 'true'
+        run: |
+          python3 -m pip install --quiet pillow playwright
+          if [ ! -x /usr/bin/google-chrome ]; then
+            python3 -m playwright install chromium
+          fi
+      - name: Fetch PokéAPI data, sprites, and OFL pixel fonts
+        if: steps.check.outputs.build == 'true'
+        run: |
+          WORK=/tmp/pokedex-build
+          mkdir -p "$WORK/fonts"
+          curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/pressstart2p/PressStart2P-Regular.ttf" -o "$WORK/fonts/PressStart2P-Regular.ttf"
+          curl -fsSL "https://raw.githubusercontent.com/google/fonts/main/ofl/vt323/VT323-Regular.ttf" -o "$WORK/fonts/VT323-Regular.ttf"
+          git clone --depth=1 --filter=blob:none --sparse https://github.com/PokeAPI/api-data.git "$WORK/api-data"
+          git -C "$WORK/api-data" sparse-checkout set data/api/v2/pokemon data/api/v2/pokemon-species data/api/v2/evolution-chain data/api/v2/type data/api/v2/move data/api/v2/ability
+          git clone --depth=1 --filter=blob:none --sparse https://github.com/PokeAPI/sprites.git "$WORK/sprites"
+          git -C "$WORK/sprites" sparse-checkout set --no-cone '/sprites/pokemon/*.png' '/sprites/pokemon/other/official-artwork/*.png'
+      - name: Render all 1,025 greyscale PW5 Pokédex plates
+        if: steps.check.outputs.build == 'true'
+        env:
+          POKEDEX_WORK_DIR: /tmp/pokedex-build
+        run: |
+          python3 scripts/build-pokedex-pack.py --ids 1-1025 --workers 4 \
+            --out-dir /tmp/pokedex-build/out-1025 \
+            --zip-out /tmp/pokedex-build/pokedex-all-1025-kindle-pw5.zip
+          SIZE=$(stat -c%s /tmp/pokedex-build/pokedex-all-1025-kindle-pw5.zip)
+          echo "Zip size: $SIZE bytes"
+          test "$SIZE" -lt 104857600
+      - name: Publish pokedex-1025 release
+        if: steps.check.outputs.build == 'true'
+        run: |
+          gh release create "pokedex-1025" /tmp/pokedex-build/pokedex-all-1025-kindle-pw5.zip \
+            --target "$GITHUB_SHA" --latest=false \
+            --title "Pokédex Sleep Screens — All 1,025 Pokémon (Kindle PW5 Greyscale)" \
+            --notes "All 1,025 Pokémon (Gen I #0001 Bulbasaur through Gen IX #1025 Pecharunt) rendered at 1236×1648 in 16-level greyscale PNG for Kindle Paperwhite 11th Gen (PW5), based on dmellok/eink-screens's Pokédex plate layout (~37 MB, under 100 MB). Download directly inside ZenVerso under Tools → Custom sleep screen → Pokédex pack, or unpack for KOReader."

@@ -1,7 +1,7 @@
 //! The settings window: ZenOS's sections in one full screen, with search.
 //! A place in it (`Place`) is a list of rows built from `zen.json`; Verso's
 //! own pages open over it.
-use super::{Page, networks, plugins, setup};
+use super::{Job, Page, failed, networks, plugins, setup};
 use crate::geom::Rect;
 use crate::gfx::{Icon, IconRenderer};
 use crate::library::LibraryIndex;
@@ -63,6 +63,7 @@ enum Place {
     PickCollection,
     General,
     SleepScreen,
+    PickSleepFolder,
     Schedule,
     Lockdown,
     Extras,
@@ -131,6 +132,7 @@ impl Place {
             Place::PickCollection => "Which collection?",
             Place::General => "General",
             Place::SleepScreen => "Custom sleep screen",
+            Place::PickSleepFolder => "Sleep screen folder",
             Place::Schedule => "Light and night mode by the clock",
             Place::Lockdown => "Lockdown",
             Place::Extras => "Extras",
@@ -152,6 +154,7 @@ enum Name {
     StatusText,
     BookendsLine(usize),
     SleepNote,
+    SleepFolder,
 }
 #[derive(Clone)]
 enum Act {
@@ -167,6 +170,7 @@ enum Act {
     Ask(Name),
     DropCollection(String),
     ClearKindleCache,
+    DownloadPokedex,
     Open(Do),
     Setup,
     Plugins,
@@ -272,6 +276,7 @@ pub struct Settings {
     field: TextField,
     keyboard: Keyboard,
     asking: Option<Name>,
+    pokedex_job: Option<Job<anyhow::Result<usize>>>,
 }
 impl Settings {
     pub fn new(t: &Theme, screen: Rect, store: Store, waker: Waker) -> Self {
@@ -290,6 +295,7 @@ impl Settings {
             field: TextField::new(""),
             keyboard,
             asking: None,
+            pokedex_job: None,
         };
         this.show(t, true);
         this
@@ -879,9 +885,52 @@ impl Settings {
                 page("Advanced", "", PageId::Advanced),
             ],
             Place::SleepScreen => {
+                use crate::zen::sleep_screen::{self, SleepSource};
                 let s = &c.sleep_screen;
+                let next_source = s.source.next();
+                let next_order = s.order.toggle();
+                let next_gen = s.pokedex_gen.next();
                 let next_layout = s.layout.next();
-                vec![
+                let poke_count = sleep_screen::pokedex_count(&self.store);
+                let poke_sub = if self.pokedex_job.is_some() {
+                    "Downloading greyscale 1,025-Pokémon pack (~37 MB)…".to_owned()
+                } else if poke_count > 0 {
+                    format!("{poke_count} greyscale PW5 plates ready · Tap to re-download")
+                } else {
+                    "Download all 1,025 Pokémon greyscale pack (~37 MB over Wi-Fi)".to_owned()
+                };
+                let folder_sub = if s.custom_folder.is_empty() {
+                    "Choose a folder of PNG/JPG sleep images".to_owned()
+                } else {
+                    s.custom_folder.clone()
+                };
+                let mut rows = vec![
+                    entry(
+                        Row::new("Sleep background").sub("Tap to switch between cover, Pokédex, or custom folder").value(s.source.label()),
+                        Act::Edit(edit(move |c| c.sleep_screen.source = next_source)),
+                    ),
+                    entry(
+                        Row::new("Pokédex pack (All 1,025 Pokémon)")
+                            .sub(poke_sub)
+                            .icon(Icon::Portrait)
+                            .chevron(),
+                        Act::DownloadPokedex,
+                    ),
+                    entry(
+                        Row::new("Pokédex region / generation").value(s.pokedex_gen.label()),
+                        Act::Edit(edit(move |c| c.sleep_screen.pokedex_gen = next_gen)),
+                    ),
+                    entry(
+                        Row::new("Image order").sub("Applies to Pokédex and custom folder").value(s.order.label()),
+                        Act::Edit(edit(move |c| c.sleep_screen.order = next_order)),
+                    ),
+                    go("Custom image folder", &folder_sub, Icon::Folder, Place::PickSleepFolder),
+                    toggle(
+                        "Show overlay on Pokédex / custom art",
+                        "Keep off for full-screen Pokédex plates",
+                        s.overlay_on_art,
+                        |c| c.sleep_screen.overlay_on_art = !c.sleep_screen.overlay_on_art,
+                    ),
                     toggle("Enable custom sleep overlay", "Draw cover info, stats and progress on suspend", s.enabled, |c| {
                         c.sleep_screen.enabled = !c.sleep_screen.enabled;
                     }),
@@ -909,7 +958,36 @@ impl Settings {
                             .chevron(),
                         Act::Ask(Name::SleepNote),
                     ),
-                ]
+                ];
+                if s.source == SleepSource::Pokedex && poke_count == 0 {
+                    rows[0].row = Row::new("Sleep background")
+                        .sub("Download the Pokédex pack below to activate")
+                        .value(s.source.label());
+                }
+                rows
+            }
+            Place::PickSleepFolder => {
+                use crate::zen::sleep_screen::{self, SleepSource};
+                let mut rows = vec![entry(
+                    Row::new("Type custom folder path")
+                        .sub("Relative to /mnt/us (e.g. screensavers/pokedex) or full path")
+                        .icon(Icon::Folder)
+                        .chevron(),
+                    Act::Ask(Name::SleepFolder),
+                )];
+                for (folder, count) in sleep_screen::discover_image_folders(&self.store) {
+                    let chosen = c.sleep_screen.custom_folder == folder && c.sleep_screen.source == SleepSource::Folder;
+                    let f_clone = folder.clone();
+                    let row = Row::new(folder).sub(format!("{count} images")).icon(Icon::Folder);
+                    rows.push(entry(
+                        if chosen { row.check() } else { row },
+                        Act::Edit(edit(move |c| {
+                            c.sleep_screen.custom_folder = f_clone.clone();
+                            c.sleep_screen.source = SleepSource::Folder;
+                        })),
+                    ));
+                }
+                rows
             }
             Place::Schedule => {
                 let s = &c.schedule;
@@ -1131,6 +1209,9 @@ impl Settings {
                 if name == Name::SleepNote {
                     self.field.edit(&TextInput::Insert(self.config.sleep_screen.custom_note.clone()));
                 }
+                if name == Name::SleepFolder {
+                    self.field.edit(&TextInput::Insert(self.config.sleep_screen.custom_folder.clone()));
+                }
                 self.keyboard.set_submit("Save");
                 self.asking = Some(name);
                 self.show(t, true);
@@ -1146,6 +1227,22 @@ impl Settings {
                 Ok(n) => cx.toast(format!("Cleared {n} cached Kindle files"), Some(Icon::Check)),
                 Err(e) => cx.toast(format!("Couldn't clear cache: {e:#}"), None),
             },
+            Act::DownloadPokedex => {
+                if self.pokedex_job.is_some() {
+                    cx.toast("Pokédex download already in progress…", None);
+                    return Action::None;
+                }
+                cx.toast("Downloading Pokédex (All 1,025 Pokémon, ~37 MB)…", None);
+                let wifi = store.wifi();
+                let dl_store = store.clone();
+                self.pokedex_job = Some(Job::start(&waker, move || {
+                    let hold = wifi.hold("pokedex");
+                    let _ = hold.wait_connected(std::time::Duration::from_secs(25));
+                    let _ = crate::platform::awake::postpone_sleep();
+                    crate::zen::sleep_screen::download_pokedex_pack(&dl_store)
+                }));
+                self.show(t, false);
+            }
             Act::Open(what) => return Action::Run(what),
             Act::Setup => return Action::Push(Box::new(setup::Setup::new(t, self.screen, store, waker))),
             Act::Plugins => return Action::Push(Box::new(plugins::Plugins::new(t, self.screen, store, waker))),
@@ -1176,6 +1273,10 @@ impl Settings {
                         }
                     }
                     Name::SleepNote => c.sleep_screen.custom_note = text,
+                    Name::SleepFolder => {
+                        c.sleep_screen.custom_folder = text;
+                        c.sleep_screen.source = crate::zen::sleep_screen::SleepSource::Folder;
+                    }
                     Name::Theme => c.saved_themes.push(ReaderTheme { name: text, tone: c.themes.0, font: Some(font) }),
                     Name::Preset => {
                         let home = c.home.clone();
@@ -1280,7 +1381,9 @@ impl Screen for Settings {
         }
         let text = self.field.value().trim().to_owned();
         match self.asking {
-            Some(name) if !text.is_empty() || matches!(name, Name::Break | Name::StatusText) => self.named(name, text, cx),
+            Some(name) if !text.is_empty() || matches!(name, Name::Break | Name::StatusText | Name::SleepNote) => {
+                self.named(name, text, cx)
+            }
             Some(_) => {}
             None => {
                 self.show(cx.theme, false);
@@ -1292,6 +1395,24 @@ impl Screen for Settings {
     fn on_key(&mut self, key: KeyAction, cx: &mut EventCx) -> Action {
         self.page.on_key(key, cx);
         Action::None
+    }
+    fn on_background(&mut self, cx: &mut EventCx) {
+        let Some(res) = self.pokedex_job.as_ref().and_then(Job::take) else { return };
+        self.pokedex_job = None;
+        match res {
+            Ok(n) => {
+                self.config = Config::update(&self.store, |c| {
+                    c.sleep_screen.source = crate::zen::sleep_screen::SleepSource::Pokedex;
+                });
+                cx.toast(format!("Pokédex ready ({n} greyscale plates)"), Some(Icon::Check));
+            }
+            Err(e) => cx.toast(format!("Pokédex download failed: {}", failed(&e)), None),
+        }
+        self.show(cx.theme, false);
+        cx.redraw();
+    }
+    fn busy(&self) -> bool {
+        self.pokedex_job.is_some()
     }
     fn on_return(&mut self, cx: &mut EventCx) {
         self.config = Config::load(&self.store);
