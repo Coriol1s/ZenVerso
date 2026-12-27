@@ -61,6 +61,9 @@ pub fn run(store: &Store, sources: &Sources) -> Result<Vec<String>> {
         if !tiles.is_empty() {
             set_tiles(store, &staging, &tiles)?;
         }
+        if let Some(shelves) = super::collections::Shelves::from_koreader(&koreader.join("settings/collection.lua")) {
+            shelves.save(&staging);
+        }
         seed_host(koreader, &staging.join("koreader"))?;
         if sources.zenos {
             done.push("ZenOS's tabs, Home and Controls".into());

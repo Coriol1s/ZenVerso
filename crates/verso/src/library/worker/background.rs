@@ -560,7 +560,7 @@ impl Background {
                         self.pending_covers.push_back(added.id);
                     }
                 }
-                PathChange::Move(_, _) | PathChange::AddEmpty(_) => {
+                PathChange::Move(_, _) | PathChange::AddEmpty(_) | PathChange::Details(..) => {
                     change.apply(&mut self.index);
                 }
             }

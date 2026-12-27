@@ -203,6 +203,94 @@ impl Icon {
         Icon::ZenChevronUp,
     ];
 
+    /// The name a reader's own file replaces it under.
+    fn file(self) -> &'static str {
+        match self {
+            Icon::Authors => "tab_authors",
+            Icon::Series => "tab_series",
+            Icon::Tags => "tab_tags",
+            Icon::Shelves => "library_shelves",
+            Icon::Launcher => "app_launcher",
+            Icon::Plug => "settings_power_plug",
+            Icon::Stats => "tab_stats",
+            Icon::ZenControls => "quicksettings",
+            Icon::ZenFiles => "settings_file_cabinet",
+            Icon::ZenGear => "settings_cog",
+            Icon::ZenTools => "settings_tools",
+            Icon::ZenSearch => "quick_search",
+            Icon::ZenMenu => "app_menu",
+            Icon::ZenRing => "zen_ui",
+            Icon::ZenHome => "home",
+            Icon::ZenLibrary => "library",
+            Icon::ZenFlame => "flame",
+            Icon::ZenWifi => "quick_wifi",
+            Icon::ZenExit => "quick_exit",
+            Icon::ZenSleep => "quick_sleep",
+            Icon::ZenRestart => "quick_restart",
+            Icon::ZenSun => "sun",
+            Icon::ZenWarmth => "warmth",
+            Icon::ZenChevronUp => "large_chevron_up",
+            Icon::ArrowLeft => "arrow-left",
+            Icon::ChevronLeft => "chevron-left",
+            Icon::ChevronRight => "chevron-right",
+            Icon::ChevronDown => "chevron-down",
+            Icon::ChevronUp => "chevron-up",
+            Icon::List => "list",
+            Icon::TextSize => "a-large-small",
+            Icon::Settings => "settings",
+            Icon::Sun => "sun",
+            Icon::Moon => "moon",
+            Icon::Close => "x",
+            Icon::Check => "check",
+            Icon::BookOpen => "book-open",
+            Icon::Info => "info",
+            Icon::Menu => "menu",
+            Icon::Exit => "log-out",
+            Icon::Search => "search",
+            Icon::Folder => "folder",
+            Icon::FolderPlus => "folder-plus",
+            Icon::SquareCheck => "square-check",
+            Icon::FolderInput => "folder-input",
+            Icon::ClipboardPaste => "clipboard-paste",
+            Icon::Pencil => "pencil",
+            Icon::Trash => "trash-2",
+            Icon::Battery => "battery",
+            Icon::BatteryCharging => "battery-charging",
+            Icon::Globe => "globe",
+            Icon::Wifi => "wifi",
+            Icon::Bluetooth => "bluetooth",
+            Icon::Transfer => "arrow-left-right",
+            Icon::Home => "house",
+            Icon::Refresh => "rotate-cw",
+            Icon::Flame => "flame",
+            Icon::Terminal => "terminal",
+            Icon::Portrait => "portrait",
+            Icon::Landscape => "landscape",
+            Icon::Expand => "maximize-2",
+            Icon::Collapse => "minimize-2",
+            Icon::Highlighter => "highlighter",
+            Icon::Underline => "underline",
+            Icon::Strikethrough => "strikethrough",
+            Icon::Extend => "move-horizontal",
+            Icon::Bookmark => "bookmark",
+            Icon::BookmarkFilled => "bookmark-filled",
+            Icon::BookmarkRibbon => "bookmark-ribbon",
+            Icon::Sort => "arrow-down-up",
+            Icon::Power => "power",
+            Icon::Report => "triangle-alert",
+            Icon::BarChart => "bar-chart-2",
+            Icon::ZoomOut => "minus",
+            Icon::ZoomIn => "plus",
+            Icon::Rotate => "rotate-cw-square",
+            Icon::Crop => "crop",
+            Icon::Layout => "layout",
+            Icon::Pin => "pin",
+            Icon::PinOff => "pin-off",
+            Icon::Sync => "refresh-cw",
+            Icon::Camera => "camera",
+            Icon::Library => "library",
+        }
+    }
     fn svg(self) -> &'static str {
         match self {
             Icon::Authors => include_str!("../../../../assets/icons/zen/tab_authors.svg"),
@@ -298,7 +386,22 @@ pub struct IconRenderer {
     masks: HashMap<(Icon, u32, u32), Vec<u8>>,
 }
 
+/// The reader's own icons: `.svg` files in the data folder's `icons`, under
+/// the names of ZenVerso's own files. Set once, at the start.
+static CUSTOM: std::sync::OnceLock<std::collections::HashMap<String, String>> = std::sync::OnceLock::new();
+pub fn load_custom(dir: &std::path::Path) {
+    let read = |e: std::fs::DirEntry| {
+        let name = e.file_name().to_string_lossy().strip_suffix(".svg")?.to_owned();
+        let small = e.metadata().ok()?.len() < 256 * 1024;
+        Some((name, std::fs::read_to_string(e.path()).ok().filter(|_| small)?))
+    };
+    let _ = CUSTOM.set(std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(read).collect());
+}
+
 impl IconRenderer {
+    pub fn custom_count() -> usize {
+        CUSTOM.get().map_or(0, |c| c.len())
+    }
     /// Draws `icon` scaled to fit `rect`, centred.
     pub fn draw(&mut self, canvas: &mut Canvas, icon: Icon, rect: Rect, gray: u8) {
         if rect.is_empty() {
@@ -311,7 +414,11 @@ impl IconRenderer {
 }
 
 fn render_mask(icon: Icon, w: u32, h: u32) -> Vec<u8> {
-    let tree = usvg::Tree::from_str(icon.svg(), &usvg::Options::default()).expect("bundled icon is valid SVG");
+    let options = usvg::Options::default();
+    let custom = CUSTOM.get().and_then(|c| c.get(icon.file()));
+    let custom = custom.and_then(|svg| usvg::Tree::from_str(svg, &options).ok());
+    let tree = custom
+        .unwrap_or_else(|| usvg::Tree::from_str(icon.svg(), &options).expect("bundled icon is valid SVG"));
     let size = tree.size();
     let scale = (w as f32 / size.width()).min(h as f32 / size.height());
     let dx = (w as f32 - size.width() * scale) / 2.0;

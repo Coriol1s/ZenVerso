@@ -13,7 +13,7 @@ pub use canvas::{BLUE, Canvas, ColorMode, GREEN, ORANGE, PINK, Tint, YELLOW, hig
 #[cfg(feature = "desktop")]
 pub use canvas::{save_gray_png, save_rgba_png};
 pub use dither::{dither_picture, dither_row};
-pub use icons::{Icon, IconRenderer};
+pub use icons::{Icon, IconRenderer, load_custom as load_custom_icons};
 #[cfg(test)]
 pub use text::shown_start;
 pub use text::styled::{SpanStyle, StyledBlock, StyledPagination, StyledParagraph, StyledSpan, StyledWordHit};

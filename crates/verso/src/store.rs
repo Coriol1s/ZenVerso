@@ -1472,7 +1472,9 @@ impl BookState {
         if let Some(sections) = &p.hidden_sections {
             self.hidden_sections = sections.clone();
         }
-        self.last_opened = p.at;
+        if !crate::zen::incognito() {
+            self.last_opened = p.at;
+        }
         if p.speed.is_some() {
             self.reading_speed = p.speed;
         }

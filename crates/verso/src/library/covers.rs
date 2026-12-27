@@ -890,7 +890,7 @@ fn render_cover(
             Some(read_bounded_image(&cover_path, epub::IMAGE_LIMIT)?)
         }
         Some(BookFormat::Fb2) => Some(fb2::cover(&book.path, cover, epub::IMAGE_LIMIT)?),
-        Some(BookFormat::Document) => Some(super::other::cover(&book.path, cover, epub::IMAGE_LIMIT as u64)?),
+        Some(BookFormat::Document) => Some(super::other::cover(&book.path, cover, epub::IMAGE_LIMIT)?),
         Some(BookFormat::Pdf | BookFormat::Comic) => None,
         Some(BookFormat::Text | BookFormat::External) | None => anyhow::bail!("unsupported book format"),
     };

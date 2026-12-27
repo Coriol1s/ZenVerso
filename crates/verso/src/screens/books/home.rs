@@ -172,7 +172,7 @@ impl Books {
         if entries.is_empty() {
             entries = self.home.shelf(shelf);
         }
-        entries.iter().map(|e| e.book.clone()).collect()
+        entries.iter().map(|e| e.book.clone()).filter(|b| !crate::zen::is_hidden(&b.path)).collect()
     }
     pub(super) fn refresh_home(&mut self, t: &Theme) {
         if self.zen.is_some() {

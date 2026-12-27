@@ -376,6 +376,9 @@ fn run() -> Result<i32> {
     zen::backup::apply_pending(&store::Store::new().root());
     // One Store for every screen, so they share preferences and the dictionary service.
     let store = store::Store::new();
+    zen::Config::load(&store);
+    zen::details::load(&store);
+    gfx::load_custom_icons(&store.root().join("icons"));
     store.replace_old_fonts(|| document::Paths::for_device().font_dirs);
     let settings = store.settings();
     platform.set_dark_refresh(settings.dark_refresh());

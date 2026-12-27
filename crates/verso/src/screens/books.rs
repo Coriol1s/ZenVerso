@@ -169,6 +169,11 @@ enum BookAction {
     MarkFinished,
     MarkUnfinished,
     MarkDidNotFinish,
+    EditDetails,
+    /// The list of collections to put it in.
+    Shelves,
+    /// In or out of the collection at this place in `Shelves`.
+    Shelf(usize),
     PinToHome,
     UnpinFromHome,
     RemoveFromHome,
@@ -329,6 +334,10 @@ pub struct Books {
     /// The Status view's groups, built here from `states`; dropped when a
     /// state or the index changes.
     status_groups: Option<Arc<Groups>>,
+    /// Languages or Collections, as last shown.
+    own_groups: Option<Arc<Groups>>,
+    /// The open series was entered from its tile in a folder.
+    from_folder: bool,
     /// The warm-up that asks the worker for every reading state (for Status
     /// or a large list), by its `warm_seq`; None when none is under way.
     states_seq: Option<u64>,
@@ -620,6 +629,8 @@ impl Books {
             neighbours_due: false,
             groups: None,
             status_groups: None,
+            own_groups: None,
+            from_folder: false,
             states_seq: None,
             tiles: Vec::new(),
             navigation,
@@ -704,7 +715,7 @@ impl Books {
             opened_touched: false,
         };
         if !cfg!(test) {
-            s.zen = Some(zen_home::ZenHome::new(&s.store));
+            s.zen = Some(zen_home::ZenHome::new(&s.store, &s.worker.waker()));
             s.place_tabs(t);
         }
         s.pager.page = s.navigation.page();

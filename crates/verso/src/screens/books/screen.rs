@@ -387,6 +387,11 @@ impl Screen for Books {
             if let Some(number) = library::series_badge(book).filter(|_| badge) {
                 draw_number_badge(cx, cover, &number);
             }
+            if self.selection.is_none() && !self.is_home() {
+                let known = self.states_loaded || state.is_some();
+                let unread = known && state.is_none_or(|s| s.last_opened == 0 && !s.finished && s.position.0.is_empty());
+                self.draw_marks(cx, book, cover, unread);
+            }
             let title_style = if finished || did_not_finish {
                 t.small.weight(Weight::SemiBold).gray(FINISHED_TITLE)
             } else {

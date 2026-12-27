@@ -28,6 +28,9 @@ enum Done {
     Saved(anyhow::Result<PathBuf>),
 }
 
+/// None while a source is still being asked.
+type Answer = Option<Result<Vec<Found>, String>>;
+
 pub struct Online {
     page: Page,
     screen: Rect,
@@ -36,7 +39,7 @@ pub struct Online {
     store: Store,
     waker: Waker,
     local: Vec<Book>,
-    found: Vec<(Source, Option<Result<Vec<Found>, String>>)>,
+    found: Vec<(Source, Answer)>,
     items: Vec<Item>,
     jobs: Vec<Job<Done>>,
 }

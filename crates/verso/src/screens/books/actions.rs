@@ -39,6 +39,20 @@ impl Books {
         } else if !state.did_not_finish && self.home_recent_books {
             push(BookAction::PinToHome, Icon::Pin, "library-action-pin");
         }
+        if self.zen.is_some()
+            && let Some(book) = self.book(&id)
+        {
+            actions.push(BookAction::EditDetails);
+            items.push((Some(Icon::ZenTools), "Edit details".to_owned()));
+            let path = book.path.clone();
+            self.shelf_item(0, &path, &mut actions, &mut items);
+            actions.push(BookAction::Shelves);
+            items.push((Some(Icon::Library), "Collections…".to_owned()));
+        }
+        let mut push = |action: BookAction, icon: Icon, key: &str| {
+            actions.push(action);
+            items.push((Some(icon), self.l10n.t(key).into_owned()));
+        };
         if self.is_home()
             && (state.continues()
                 || (state.last_opened > 0
@@ -60,12 +74,27 @@ impl Books {
         if !store_book {
             push(BookAction::Delete, Icon::Trash, "library-action-delete-dots");
         }
+        // A long menu wouldn't fit: Favorites is in Collections… too.
+        if items.len() > 10
+            && let Some(i) = actions.iter().position(|a| matches!(a, BookAction::Shelf(_)))
+        {
+            actions.remove(i);
+            items.remove(i);
+        }
         // Keep the top bar readable; on a short screen the menu opens beside the book.
         let area = Rect { y: self.screen.y + t.top_bar, h: self.screen.h - t.top_bar, ..self.screen };
         let menu = PopupMenu::open(items, anchor, area, t);
         self.overlay = Some(Overlay::Menu(MenuTarget::Book(id, actions), menu));
         self.home_view.continue_press = Press::default();
         self.grid.on_gesture(&Gesture::Cancel(anchor));
+    }
+    /// "Add to" or "In" collection `i`, for a book's menu.
+    fn shelf_item(&self, i: usize, book: &std::path::Path, actions: &mut Vec<BookAction>, items: &mut Vec<(Option<Icon>, String)>) {
+        let shelves = crate::zen::collections::Shelves::load(&self.store);
+        let Some(c) = shelves.0.get(i) else { return };
+        let (icon, text) = if shelves.has(&c.name, book) { (Icon::Check, "In") } else { (Icon::Bookmark, "Add to") };
+        actions.push(BookAction::Shelf(i));
+        items.push((Some(icon), format!("{text} {}", c.name)));
     }
     pub(super) fn book_menu_chosen(&mut self, id: String, action: BookAction, cx: &mut EventCx) {
         match action {
@@ -87,6 +116,35 @@ impl Books {
             BookAction::MarkFinished => self.mark_book(&id, true, cx),
             BookAction::MarkUnfinished => self.mark_book(&id, false, cx),
             BookAction::MarkDidNotFinish => self.mark_did_not_finish(&id, cx),
+            BookAction::Shelves => {
+                let Some(path) = self.book(&id).map(|b| b.path.clone()) else { return };
+                let count = crate::zen::collections::Shelves::load(&self.store).0.len();
+                let (mut actions, mut items) = (Vec::new(), Vec::new());
+                for i in 0..count.min(9) {
+                    self.shelf_item(i, &path, &mut actions, &mut items);
+                }
+                if count == 1 {
+                    cx.toast("Make more collections in Settings, Library, Collections", None);
+                }
+                let area = Rect { y: self.screen.y + cx.theme.top_bar, h: self.screen.h - cx.theme.top_bar, ..self.screen };
+                let menu = PopupMenu::open(items, area.center(), area, cx.theme);
+                self.overlay = Some(Overlay::Menu(MenuTarget::Book(id, actions), menu));
+            }
+            BookAction::EditDetails => self.edit_details(&id, cx),
+            BookAction::Shelf(i) => {
+                let Some(path) = self.book(&id).map(|b| b.path.clone()) else { return };
+                let mut shelves = crate::zen::collections::Shelves::load(&self.store);
+                let Some(name) = shelves.0.get(i).map(|c| c.name.clone()) else { return };
+                shelves.toggle(&name, &path);
+                shelves.save(&self.store.root());
+                if let Some(zen) = &mut self.zen {
+                    zen.read_favorites(&self.store);
+                }
+                let text = if shelves.has(&name, &path) { "Added to" } else { "Taken out of" };
+                cx.toast(format!("{text} {name}"), None);
+                self.refresh(cx.theme);
+                cx.redraw();
+            }
             BookAction::PinToHome => self.set_pinned(&id, true, cx),
             BookAction::UnpinFromHome => self.set_pinned(&id, false, cx),
             BookAction::RemoveFromHome => self.hide_from_continue(&id, cx),

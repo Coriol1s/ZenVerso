@@ -1,75 +1,62 @@
-//! The launcher: buttons for the app's own screens and pinned plugins.
-use super::plugins;
+//! The Launcher as a tab: the buttons and folders chosen in Settings, and
+//! pinned plugins.
 use crate::geom::Rect;
 use crate::gfx::{HAlign, Icon};
-use crate::platform::{RefreshMode, Waker};
-use crate::screens::settings::PageId;
+use crate::platform::RefreshMode;
 use crate::screens::{Action, EventCx, Screen};
 use crate::store::Store;
 use crate::ui::gesture::Gesture;
 use crate::ui::theme::{INK, LINE, Theme};
 use crate::ui::widget::DrawCx;
 use crate::ui::widgets::{Grid, GridEvent, TopBar};
-use crate::zen::Config;
-use crate::zen::host::{self, Request};
+use crate::zen::{Config, Do, Launch, Tab};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Entry {
-    Online,
-    Highlights,
-    Stats,
-    Transfer,
-    Plugins,
-    KOReader,
-    Setup,
-    Settings,
-    Plugin(String, String),
+#[derive(Clone, Copy)]
+enum Act {
+    Do(Do),
+    Folder(usize),
 }
-impl Entry {
-    fn show(&self) -> (Icon, &str) {
-        match self {
-            Entry::Online => (Icon::Globe, "Get books"),
-            Entry::Highlights => (Icon::Highlighter, "Highlights"),
-            Entry::Stats => (Icon::Stats, "Reading stats"),
-            Entry::Transfer => (Icon::Transfer, "Wi-Fi transfer"),
-            Entry::Plugins => (Icon::Plug, "Plugins"),
-            Entry::KOReader => (Icon::BookOpen, "KOReader"),
-            Entry::Setup => (Icon::Layout, "Layout & backup"),
-            Entry::Settings => (Icon::Settings, "Settings"),
-            Entry::Plugin(_, title) => (Icon::Pin, title),
-        }
-    }
-}
-
 pub struct Launcher {
     top: TopBar,
     screen: Rect,
     grid: Grid,
-    entries: Vec<Entry>,
+    entries: Vec<(Icon, String, Act)>,
     store: Store,
-    waker: Waker,
+    folder: Option<usize>,
 }
 impl Launcher {
-    pub fn new(t: &Theme, screen: Rect, store: Store, waker: Waker) -> Self {
-        let mut top = TopBar::new("Launcher", true);
-        top.show_battery = true;
-        top.place(screen, t);
-        let mut this = Self { top, screen, grid: Grid::new(0, 1, 1), entries: Vec::new(), store, waker };
+    pub fn new(t: &Theme, screen: Rect, store: Store) -> Self {
+        let top = TopBar::new("Launcher", true);
+        let mut this = Self { top, screen, grid: Grid::new(0, 1, 1), entries: Vec::new(), store, folder: None };
         this.load(t);
         this
     }
     fn load(&mut self, t: &Theme) {
-        self.entries = vec![Entry::Online, Entry::Highlights, Entry::Stats, Entry::Transfer, Entry::Plugins];
-        if host::koreader().is_some() {
-            self.entries.push(Entry::KOReader);
-        }
-        self.entries.extend([Entry::Setup, Entry::Settings]);
-        let pinned = Config::load(&self.store).pinned;
-        if !pinned.is_empty() {
-            let installed = crate::zen::plugins::installed(&self.store);
-            let plugin = |name: &String| installed.iter().find(|p| p.name == *name);
-            self.entries.extend(pinned.iter().filter_map(plugin).map(|p| Entry::Plugin(p.name.clone(), p.title.clone())));
-        }
+        let config = Config::load(&self.store);
+        let l10n = crate::i18n::L10n::default();
+        let button = |d: Do| (d.icon(), d.label(&config, l10n), Act::Do(d));
+        let (title, entries) = match self.folder.and_then(|i| config.launcher.get(i)) {
+            Some(Launch::Folder { title, items }) => (title.clone(), items.iter().copied().map(button).collect()),
+            _ => {
+                let mut all: Vec<_> = config
+                    .launcher
+                    .iter()
+                    .enumerate()
+                    .map(|(i, launch)| match launch {
+                        Launch::Button(d) => button(*d),
+                        Launch::Folder { title, .. } => (Icon::Folder, title.clone(), Act::Folder(i)),
+                    })
+                    .collect();
+                if !all.iter().any(|(_, _, a)| matches!(a, Act::Do(Do::View(Tab::Settings)))) {
+                    all.push(button(Do::View(Tab::Settings)));
+                }
+                ("Launcher".into(), all)
+            }
+        };
+        self.entries = entries;
+        self.top = TopBar::new(title, true);
+        self.top.show_battery = true;
+        self.top.place(self.screen, t);
         let area = self.screen.split_top(self.top.rect().h + t.margin).1.inset_xy(t.margin, 0);
         let cols = if self.screen.w > self.screen.h { 5 } else { 3 };
         let (gap, cell_h) = (t.mm(3.0), t.mm(24.0));
@@ -83,19 +70,15 @@ impl Screen for Launcher {
         self.top.draw(cx);
         let t = cx.theme;
         for (i, cell) in self.grid.cells() {
-            let (icon, label) = self.entries[i].show();
+            let (icon, label, _) = &self.entries[i];
             let pressed = self.grid.pressed() == Some(i);
-            cx.canvas.stroke_rounded_rect(
-                cell,
-                t.radius_sheet,
-                if pressed { 2 * t.border } else { t.hairline } as f32,
-                if pressed { INK } else { LINE },
-            );
+            let (width, ink) = if pressed { (2 * t.border, INK) } else { (t.hairline, LINE) };
+            cx.canvas.stroke_rounded_rect(cell, t.radius_sheet, width as f32, ink);
             if pressed {
                 cx.hint(cell, RefreshMode::Fast);
             }
             let label_h = t.mm(9.0);
-            cx.icon(icon, Rect { h: cell.h - label_h, ..cell }, t.mm(7.0), INK);
+            cx.icon(*icon, Rect { h: cell.h - label_h, ..cell }, t.mm(7.0), INK);
             let text = Rect::new(cell.x + t.mm(1.0), cell.bottom() - label_h, cell.w - t.mm(2.0), label_h);
             cx.text.draw_lines(cx.canvas, label, t.small, text, HAlign::Center, 2);
         }
@@ -105,25 +88,20 @@ impl Screen for Launcher {
             cx.redraw();
         }
         if self.top.on_gesture(&g) {
-            return Action::Pop;
+            if self.folder.take().is_none() {
+                return Action::Pop;
+            }
+            self.load(cx.theme);
+            return Action::None;
         }
         let Some(GridEvent::Tapped(i)) = self.grid.on_gesture(&g) else { return Action::None };
-        let (t, screen, store, waker) = (cx.theme, self.screen, self.store.clone(), self.waker.clone());
-        match &self.entries[i] {
-            Entry::Online => Action::Push(Box::new(super::online::Online::new(t, screen, store, waker))),
-            Entry::Highlights => Action::Push(Box::new(super::highlights::Highlights::new(t, screen, store, waker))),
-            Entry::Stats => Action::Push(Box::new(crate::screens::stats::StatsScreen::new(t, screen, store, waker))),
-            Entry::Transfer => {
-                Action::Push(Box::new(crate::screens::transfer::TransferScreen::new(t, screen, store, waker)))
+        match self.entries[i].2 {
+            Act::Do(d) => Action::Run(d),
+            Act::Folder(i) => {
+                self.folder = Some(i);
+                self.load(cx.theme);
+                Action::None
             }
-            Entry::Plugins => Action::Push(Box::new(plugins::Plugins::new(t, screen, store, waker))),
-            Entry::KOReader => {
-                let request = Request { title: "KOReader".into(), book: host::open_book(), ..Request::default() };
-                Action::Push(Box::new(super::panel::Panel::new(t, screen, &store, waker, &request)))
-            }
-            Entry::Setup => Action::Push(Box::new(super::setup::Setup::new(t, screen, store, waker))),
-            Entry::Settings => Action::OpenSettings(None::<PageId>),
-            Entry::Plugin(name, title) => plugins::open(t, screen, &store, waker, name, title),
         }
     }
     fn on_return(&mut self, cx: &mut EventCx) {

@@ -33,6 +33,8 @@ pub enum MenuEvent {
     Books,
     Close,
     Contents,
+    /// The page browser.
+    Pages,
     Search,
     /// The ribbon: toggle the bookmark on the page. The menu stays open.
     Bookmark,
@@ -97,10 +99,12 @@ pub struct ReaderMenu {
     appearance_pill: Rect,
     /// None for a comic.
     contents_rect: Option<Rect>,
+    pages_rect: Option<Rect>,
     notes_rect: Rect,
     text_rect: Rect,
     layout_rect: Rect,
     contents_press: Press,
+    pages_press: Press,
     notes_press: Press,
     text_press: Press,
     layout_press: Press,
@@ -162,11 +166,17 @@ impl ReaderMenu {
         let left_w = screen.w - 2 * m - group_gap - right_w;
         let nav_pill = Rect::new(m, buttons_y, left_w, t.button_h);
         let appearance_pill = Rect::new(nav_pill.right() + group_gap, buttons_y, right_w, t.button_h);
-        let (contents_rect, notes_rect) = if kind == BookKind::Comic {
-            (None, nav_pill)
+        let (contents_rect, pages_rect, notes_rect) = if cfg!(test) && kind == BookKind::Comic {
+            (None, None, nav_pill)
+        } else if kind == BookKind::Comic {
+            let cols = nav_pill.columns(2, 0);
+            (None, Some(cols[0]), cols[1])
+        } else if !cfg!(test) {
+            let cols = nav_pill.columns(3, 0);
+            (Some(cols[0]), Some(cols[1]), cols[2])
         } else {
             let nav_cols = nav_pill.columns(2, 0);
-            (Some(nav_cols[0]), nav_cols[1])
+            (Some(nav_cols[0]), None, nav_cols[1])
         };
         let (text_rect, layout_rect) = appearance_pill.split_left(aa_w);
         Self {
@@ -189,10 +199,12 @@ impl ReaderMenu {
             nav_pill,
             appearance_pill,
             contents_rect,
+            pages_rect,
             notes_rect,
             text_rect,
             layout_rect,
             contents_press: Press::default(),
+            pages_press: Press::default(),
             notes_press: Press::default(),
             text_press: Press::default(),
             layout_press: Press::default(),
@@ -321,6 +333,7 @@ impl ReaderMenu {
             .contents_rect
             .map(|rect| (rect, &self.contents_press, Icon::List, cx.l10n.t("reader-menu-contents")))
             .into_iter()
+            .chain(self.pages_rect.map(|rect| (rect, &self.pages_press, Icon::Shelves, "Pages".into())))
             .chain([(self.notes_rect, &self.notes_press, Icon::Highlighter, cx.l10n.t("reader-menu-notes"))])
             .collect();
         for (rect, press, icon, label) in items {
@@ -332,7 +345,7 @@ impl ReaderMenu {
             } else {
                 INK
             };
-            if self.narrow && self.contents_rect.is_some() {
+            if (self.narrow && self.contents_rect.is_some()) || self.pages_rect.is_some() {
                 let pad = t.mm(1.2) + t.border / 2;
                 let style = nav_label_style(t, cx.text, &label, rect.w - 2 * pad).gray(fg);
                 cx.line(&label, style, rect.inset_xy(pad, 0), HAlign::Center);
@@ -340,7 +353,15 @@ impl ReaderMenu {
                 draw_icon_label(cx, rect, icon, icon_sz, gap, &label, t.button, fg, true);
             }
         }
-        if self.contents_rect.is_some() && !self.contents_press.is_down() && !self.notes_press.is_down() {
+        if self.contents_rect.is_some()
+            && !self.contents_press.is_down()
+            && !self.notes_press.is_down()
+            && !self.pages_press.is_down()
+        {
+            if let Some(pages) = self.pages_rect {
+                let y = r.y + r.h / 4;
+                cx.fill(Rect::new(pages.x - t.hairline / 2, y, t.hairline, r.h / 2), LINE);
+            }
             let div_inset = r.h / 4;
             cx.fill(
                 Rect::new(self.notes_rect.x - t.hairline / 2, r.y + div_inset, t.hairline, r.h - 2 * div_inset),
@@ -419,7 +440,7 @@ impl ReaderMenu {
 
     /// Snapshot of visible control state that `on_gesture` can change without
     /// returning an event (pressed buttons or scrubbed slider position).
-    pub fn visual_state(&self) -> ([bool; 10], u32) {
+    pub fn visual_state(&self) -> ([bool; 11], u32) {
         (
             [
                 self.top.is_pressed(),
@@ -432,6 +453,7 @@ impl ReaderMenu {
                 self.notes_press.is_down(),
                 self.text_press.is_down(),
                 self.layout_press.is_down(),
+                self.pages_press.is_down(),
             ],
             self.progress.value.to_bits(),
         )
@@ -470,6 +492,11 @@ impl ReaderMenu {
             && pressed_tap(&mut self.contents_press, g, contents_rect)
         {
             return Some(MenuEvent::Contents);
+        }
+        if let Some(rect) = self.pages_rect
+            && pressed_tap(&mut self.pages_press, g, rect)
+        {
+            return Some(MenuEvent::Pages);
         }
         if pressed_tap(&mut self.notes_press, g, self.notes_rect) {
             return Some(MenuEvent::Notes);

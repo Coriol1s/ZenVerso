@@ -125,7 +125,8 @@ impl Collections {
         let mut result = Self::default();
         let mut seen: HashSet<Cow<'_, Path>> = HashSet::new();
         let mut store_indices = Vec::new();
-        for (i, book) in index.books.iter().enumerate().filter(|(_, b)| b.available) {
+        let shown = |b: &super::Book| b.available && !crate::zen::is_hidden(&b.path);
+        for (i, book) in index.books.iter().enumerate().filter(|(_, b)| shown(b)) {
             let path = normalize_cow(&book.path);
             if let Some(store) = &store_books
                 && super::format::is_store_book_in(&path, store)

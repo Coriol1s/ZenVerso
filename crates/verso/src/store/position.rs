@@ -300,6 +300,9 @@ impl Backend for StoreBackend {
         if self.guide {
             return Ok(());
         }
+        if crate::zen::incognito() {
+            return Ok(());
+        }
         self.stats.write_sessions(sittings)?;
         let Some((mut state, generation, lock)) = self.take_state()? else { return Ok(()) };
         let mut stats = state.stats.take().unwrap_or_default();

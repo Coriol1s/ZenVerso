@@ -152,6 +152,7 @@ else
     copy kual dist/kindle/extensions/verso/menu.json
     copy scriptlet dist/kindle/documents/Verso.sh ZenVerso.sh
     copy host dist/kindle/host/host.lua
+    copy host dist/kindle/host/network.lua
     copy tools "$BIN/verso-titlebar"
     check_kindle_elf "$BIN/verso" "$BIN/verso-mdns" "$BIN/verso-titlebar"
 fi

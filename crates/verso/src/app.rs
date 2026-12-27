@@ -144,6 +144,9 @@ pub struct App {
     usb_connected: bool,
     wake_cleanup: Option<Instant>,
     dark_pending: Option<(bool, Instant)>,
+    /// When to look at the light schedule next, and what it last set.
+    zen_due: Option<Instant>,
+    zen_evening: Option<bool>,
     dark_refresh_request: Option<DarkRefresh>,
     /// The page turn animation a screen asked for (`EventCx::swipe`), for
     /// the platform before the next `present`.
@@ -242,6 +245,8 @@ impl App {
             usb_connected: false,
             wake_cleanup: None,
             dark_pending: None,
+            zen_due: None,
+            zen_evening: None,
             dark_refresh_request: None,
             swipe: None,
             auto_rotate: AutoRotate::Off,
@@ -1011,7 +1016,8 @@ impl App {
         let idle = self.stack.last().filter(|s| s.has_idle_work()).map(|_| Instant::now());
         let drawer = self.drawer.as_ref().and_then(TopDrawer::deadline);
         let dark = self.dark_pending.map(|(_, due)| due);
-        [screen, idle, drawer, self.toast.as_ref().map(|t| t.until), self.wake_cleanup, dark, self.screenshot_due]
+        let zen = if crate::zen::schedule_changed() { Some(Instant::now()) } else { self.zen_due };
+        [screen, idle, drawer, self.toast.as_ref().map(|t| t.until), self.wake_cleanup, dark, self.screenshot_due, zen]
             .into_iter()
             .flatten()
             .min()
@@ -1048,6 +1054,9 @@ impl App {
             self.needs_redraw = true;
         }
         self.drawer_tick(now);
+        if crate::zen::take_schedule_changed() || self.zen_due.is_some_and(|due| now >= due) {
+            self.zen_schedule(now);
+        }
         if let Some((dark, due)) = self.dark_pending
             && (now >= due || !self.stack.last().is_some_and(|s| s.waiting_for_dark()))
         {
@@ -1747,6 +1756,7 @@ impl App {
             }
             Action::OpenTopDrawer => self.open_drawer(),
             Action::OpenSettings(page) => self.open_settings(page),
+            Action::Run(what) => self.run(what),
             Action::OpenUserGuide => self.open_user_guide(),
             Action::OpenBook(book) => self.open_downloaded(*book),
         }

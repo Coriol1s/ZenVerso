@@ -5,7 +5,7 @@
 //! quote and the random book are read on a thread each time Home comes up.
 use super::home::HOME_RECENT_LABELS_MM;
 use super::*;
-use crate::screens::zen::{Job, highlights, launcher, online, plugins, setup};
+use crate::screens::zen::{Job, highlights, setup};
 use crate::stats::aggregate::{Goal, History, Measure, Span};
 use crate::screens::top_drawer::Go;
 use crate::ui::theme::INK3;
@@ -40,7 +40,7 @@ impl Facts {
             .library()
             .books
             .into_iter()
-            .filter(|b| b.available && b.error.is_none() && !b.drm_protected && !started.contains(&b.id))
+            .filter(|b| b.available && !crate::zen::is_hidden(&b.path) && b.error.is_none() && !b.drm_protected && !started.contains(&b.id))
             .collect();
         // A new pick each time Home comes up; nothing needs it to be fair.
         let pick = |n: usize| (crate::update::unix_now().wrapping_mul(2_654_435_761) >> 7) as usize % n.max(1);
@@ -68,14 +68,18 @@ pub(super) struct ZenHome {
     bar: Rect,
     tabs: Vec<(Tab, Rect)>,
     down: Option<Tab>,
+    /// A screen to open once the menu that asked for it is gone.
+    push: Option<Box<dyn Screen>>,
+    favorites: HashSet<PathBuf>,
     minute: u64,
     /// When the clock's minute is over. A fixed moment: one worked out anew
     /// each time would always be a little ahead of the tick.
     minute_ends: Instant,
 }
 impl ZenHome {
-    pub fn new(store: &Store) -> Self {
-        Self {
+    pub fn new(store: &Store, waker: &crate::platform::Waker) -> Self {
+        crate::zen::menu::learn(store, waker.clone(), Duration::from_secs(20));
+        let mut this = Self {
             config: Config::load(store),
             facts: Facts::default(),
             job: None,
@@ -85,9 +89,24 @@ impl ZenHome {
             bar: Rect::default(),
             tabs: Vec::new(),
             down: None,
+            push: None,
+            favorites: HashSet::new(),
             minute: crate::update::unix_now() / 60,
             minute_ends: next_minute(),
-        }
+        };
+        this.read_favorites(store);
+        this
+    }
+    pub fn read_favorites(&mut self, store: &Store) {
+        use crate::zen::collections::{FAVORITES, Shelves};
+        let all = Shelves::load(store).0.into_iter().filter(|c| c.name == FAVORITES);
+        self.favorites = all.flat_map(|c| c.books).collect();
+    }
+    pub fn view_per_tab(&self) -> bool {
+        self.config.view_per_tab
+    }
+    pub fn series_folders(&self) -> bool {
+        self.config.series_folders
     }
     fn shows(&self, widget: Widget) -> bool {
         self.widgets.iter().any(|(w, _)| *w == widget)
@@ -280,7 +299,16 @@ impl Books {
             Browse::Authors => Tab::Authors,
             Browse::Series => Tab::Series,
             Browse::Genres => Tab::Genres,
-            Browse::Status => return None,
+            Browse::Status => Tab::Status,
+            Browse::Languages => Tab::Languages,
+            Browse::History => Tab::History,
+            Browse::Collections => {
+                if self.navigation.group.as_deref() == Some(crate::zen::collections::FAVORITES) {
+                    Tab::Favorites
+                } else {
+                    Tab::Collections
+                }
+            }
         })
     }
 
@@ -302,9 +330,10 @@ impl Books {
             if zen.config.tab_labels {
                 let style = sans(t, 3.45, Weight::Regular);
                 let text = Rect::new(r.x + 2, icon.bottom() + t.mm(0.4), r.w - 4, label_h);
-                let style = crate::ui::widgets::button::shrink_to(cx.text, tab.label(), style, text.w, 0.7);
-                w = cx.text.width(tab.label(), style).ceil() as i32;
-                cx.line(tab.label(), style, text, HAlign::Center);
+                let label = zen.config.tab_label(*tab);
+                let style = crate::ui::widgets::button::shrink_to(cx.text, &label, style, text.w, 0.7);
+                w = cx.text.width(&label, style).ceil() as i32;
+                cx.line(&label, style, text, HAlign::Center);
             }
             if on {
                 let y = icon.bottom() + label_h + t.mm(0.8);
@@ -493,6 +522,11 @@ impl Books {
                     cx.toast("No book opened yet", None);
                 }
             }
+            Go::Recent(i) => {
+                if let Some(id) = self.home.recents(crate::screens::top_drawer::RECENT).get(i).map(|e| e.book.id.clone()) {
+                    self.open(id, cx);
+                }
+            }
             Go::Rescan => {
                 self.manual_rescan = Some(self.library.rescan());
                 (self.scanning, self.working) = (true, true);
@@ -559,13 +593,61 @@ impl Books {
         Some(Action::None)
     }
 
+    /// A shortcut's folder, genre or collection.
+    fn open_target(&mut self, target: crate::zen::Target, cx: &mut EventCx) {
+        use crate::zen::Target;
+        if self.search.is_some() {
+            self.toggle_search(cx);
+        }
+        if self.is_home() {
+            self.open_library(cx);
+        }
+        match target {
+            Target::Folder(path) => {
+                self.set_browse(Browse::Folders, cx);
+                if self.collections.folders.contains_key(&path) {
+                    self.navigate(Some(path), cx);
+                } else {
+                    cx.toast("That folder has no books now", None);
+                }
+            }
+            Target::Genre(key) => {
+                self.set_browse(Browse::Genres, cx);
+                self.open_group(Some(key), None, cx);
+            }
+            Target::Collection(name) => {
+                self.set_browse(Browse::Collections, cx);
+                self.open_group(Some(name), None, cx);
+            }
+            Target::Plugin(_) | Target::Menu(_) => {}
+        }
+    }
     fn open_tab(&mut self, tab: Tab, cx: &mut EventCx) -> Action {
+        if let Tab::Custom(i) = tab {
+            let target = Config::load(&self.store).customs.get(usize::from(i)).map(|c| c.target.clone());
+            match target {
+                Some(target @ (crate::zen::Target::Folder(_) | crate::zen::Target::Genre(_) | crate::zen::Target::Collection(_))) => {
+                    self.open_target(target, cx);
+                    return Action::None;
+                }
+                Some(_) => return Action::Run(crate::zen::Do::View(tab)),
+                None => return Action::None,
+            }
+        }
+        if tab == Tab::Favorites {
+            self.open_target(crate::zen::Target::Collection(crate::zen::collections::FAVORITES.into()), cx);
+            return Action::None;
+        }
         let browse = match tab {
             Tab::Library => Some(Browse::Folders),
             Tab::Books => Some(Browse::Books),
             Tab::Authors => Some(Browse::Authors),
             Tab::Series => Some(Browse::Series),
             Tab::Genres => Some(Browse::Genres),
+            Tab::Status => Some(Browse::Status),
+            Tab::Languages => Some(Browse::Languages),
+            Tab::Collections => Some(Browse::Collections),
+            Tab::History => Some(Browse::History),
             _ => None,
         };
         if tab == Tab::Search {
@@ -586,7 +668,7 @@ impl Books {
                     }
                     if self.navigation.browse == browse && !self.is_top_level() {
                         // The tab of the view shown goes back to its top.
-                        self.navigation.browse = Browse::Status;
+                        self.navigation.browse = if browse == Browse::Status { Browse::Books } else { Browse::Status };
                     }
                     self.set_browse(browse, cx);
                 }
@@ -594,15 +676,59 @@ impl Books {
             return Action::None;
         }
         self.flush_navigation();
-        let (t, screen, store, waker) = (cx.theme, self.screen, self.store.clone(), self.worker.waker());
         crate::zen::host::set_open(None);
-        match tab {
-            Tab::Online => Action::Push(Box::new(online::Online::new(t, screen, store, waker))),
-            Tab::Highlights => Action::Push(Box::new(highlights::Highlights::new(t, screen, store, waker))),
-            Tab::Stats => Action::Push(Box::new(crate::screens::stats::StatsScreen::new(t, screen, store, waker))),
-            Tab::Plugins => Action::Push(Box::new(plugins::Plugins::new(t, screen, store, waker))),
-            Tab::Launcher => Action::Push(Box::new(launcher::Launcher::new(t, screen, store, waker))),
-            _ => Action::OpenSettings(None),
+        Action::Run(crate::zen::Do::View(tab))
+    }
+
+    pub(super) fn edit_details(&mut self, id: &str, cx: &mut EventCx) {
+        let Some(book) = self.full_book(id, true) else { return };
+        let (store, waker) = (self.store.clone(), self.worker.waker());
+        let screen = crate::screens::zen::details::EditDetails::new(cx.theme, self.screen, store, waker, &book);
+        if let Some(zen) = &mut self.zen {
+            zen.push = Some(Box::new(screen));
+        }
+    }
+    /// Takes in details saved in the editor.
+    pub(super) fn take_details(&mut self, cx: &mut EventCx) {
+        let saved = crate::zen::details::take_saved();
+        if saved.is_empty() {
+            return;
+        }
+        let changes = saved.into_iter().map(|(path, edit)| library::PathChange::Details(path, edit)).collect();
+        let changes = self.library.change_paths(changes);
+        self.apply_changes(changes, cx);
+    }
+    /// The look kept for the view about to show.
+    pub(super) fn view_for(&self, browse: Browse) -> Option<LibraryView> {
+        let config = &self.zen.as_ref()?.config;
+        config.view_per_tab.then(|| config.views.get(browse.place_key()).copied()).flatten()
+    }
+    pub(super) fn keep_view(&mut self) {
+        let (view, key) = (self.view, self.navigation.browse.place_key());
+        if let Some(zen) = self.zen.as_mut().filter(|z| z.config.view_per_tab) {
+            zen.config = Config::update(&self.store, |c| {
+                c.views.insert(key.into(), view);
+            });
+        }
+    }
+    /// ZenVerso's marks on a cover: a favourite, and a book never opened.
+    pub(super) fn draw_marks(&self, cx: &mut DrawCx, book: &Book, cover: Rect, unread: bool) {
+        let Some(zen) = &self.zen else { return };
+        let t = cx.theme;
+        let mut y = cover.y + t.mm(1.0);
+        let size = t.mm(4.2);
+        if zen.config.badge_favorite && zen.favorites.contains(&book.path) {
+            let r = Rect::new(cover.x + t.mm(1.0), y, size, size);
+            cx.canvas.fill_circle(r.center().x as f32, r.center().y as f32, size as f32 / 2.0 + t.border as f32, PAPER);
+            cx.canvas.fill_circle(r.center().x as f32, r.center().y as f32, size as f32 / 2.0, INK_FILL);
+            cx.icon(Icon::BookmarkFilled, r, t.mm(2.5), PAPER);
+            y += size + t.mm(1.0);
+        }
+        if zen.config.badge_new && unread {
+            let r = Rect::new(cover.x + t.mm(1.0), y, t.mm(7.5), t.mm(3.6));
+            cx.canvas.fill_rounded_rect(r.inset(-t.border), r.h as f32 / 2.0, PAPER);
+            cx.canvas.fill_rounded_rect(r, r.h as f32 / 2.0, INK_FILL);
+            cx.line("New", t.caption.weight(Weight::SemiBold).gray(PAPER), r, HAlign::Center);
         }
     }
 
@@ -622,12 +748,15 @@ impl Books {
         Action::Push(Box::new(panel))
     }
     pub(super) fn zen_import_due(&self) -> bool {
-        self.reader.is_none() && self.zen.as_ref().is_some_and(|z| !z.config.import_offered)
+        self.reader.is_none() && self.zen.as_ref().is_some_and(|z| z.push.is_some() || !z.config.import_offered)
     }
     /// First start with a Verso or ZenOS setup on the device: offers to bring
     /// it over, once.
     pub(super) fn offer_import(&mut self, cx: &mut EventCx) -> Action {
         let Some(zen) = &mut self.zen else { return Action::None };
+        if let Some(screen) = zen.push.take() {
+            return Action::Push(screen);
+        }
         if zen.config.import_offered {
             return Action::None;
         }
@@ -648,7 +777,15 @@ impl Books {
         zen.minute_ends = next_minute();
         zen.down = None;
         zen.pressed = None;
+        let hidden = std::mem::take(&mut zen.config.hidden_formats);
         zen.config = Config::load(&self.store);
+        let changed = hidden != zen.config.hidden_formats;
+        if changed {
+            self.rebuild_collections();
+        }
+        self.take_details(cx);
+        let Some(zen) = &mut self.zen else { return };
+        zen.read_favorites(&self.store);
         self.place_tabs(cx.theme);
         if self.reader.is_none() {
             self.refresh(cx.theme);

@@ -75,6 +75,14 @@ impl App {
     /// Opens Settings (the list when `None`, or a specific page) with the
     /// app's shared network/SSH worker.
     pub(super) fn open_settings(&mut self, page: Option<crate::screens::settings::PageId>) {
+        if crate::zen::lockdown().is_some_and(|l| l.settings) {
+            self.toast = Some(Toast::new("Settings are locked".to_owned(), None, Instant::now()));
+            self.needs_redraw = true;
+            return;
+        }
+        if page.is_none() && !cfg!(test) {
+            return self.drawer_go(Go::Settings);
+        }
         let Some(services) = &self.services else { return };
         let (store, waker) = (services.store.clone(), services.waker.clone());
         let net = self.net.get_or_insert_with(|| services.drawer_worker()).clone();
@@ -112,7 +120,11 @@ impl App {
         net.probe();
         let net_state = net.state();
         let settings = services.store.settings();
-        let tiles = settings.drawer_tiles.clone();
+        let mut tiles = settings.drawer_tiles.clone();
+        if !cfg!(test) {
+            let config = crate::zen::Config::load(&services.store);
+            tiles = config.controls(&services.store).into_iter().filter_map(crate::zen::Do::tile).collect();
+        }
         let book = self.stack.last().and_then(|s| s.top_drawer_book());
         if let Some(screen) = self.stack.last_mut() {
             screen.top_drawer_opened();
@@ -210,7 +222,28 @@ impl App {
         if event.is_some() || (drawer.visual_state(), drawer.auto_pressed(), drawer.zen_state()) != before {
             self.needs_redraw = true;
         }
-        let Some(event) = event else { return };
+        if let Some(event) = event {
+            self.drawer_event(event);
+        }
+    }
+
+    /// Presses a tile's button outside the drawer: in the Launcher or the bar.
+    fn press_tile(&mut self, tile: top_drawer::Tile) {
+        self.open_drawer();
+        let Some(drawer) = &mut self.drawer else { return };
+        let event = drawer.activate(tile);
+        drawer.settle(&self.theme);
+        if tile == top_drawer::Tile::Orientation {
+            return;
+        }
+        if let Some(event) = event {
+            self.drawer_event(event);
+        }
+        self.drop_drawer();
+    }
+
+    fn drawer_event(&mut self, event: DrawerEvent) {
+        let Some(drawer) = &self.drawer else { return };
         // Tiles that close the drawer but stay on this screen flash it.
         let area = drawer.rect();
         let bounds = self.canvas.bounds();
@@ -410,6 +443,14 @@ impl App {
             }
             DrawerEvent::Plugins => self.drawer_go(Go::Plugins),
             DrawerEvent::Zen(go) => self.drawer_go(go),
+            DrawerEvent::Do(what) => {
+                self.close_drawer();
+                self.run(what);
+            }
+            DrawerEvent::Unlock => {
+                self.close_drawer();
+                self.zen_update("Unlocked", |c| c.lockdown.on = false);
+            }
             DrawerEvent::Calibre => {
                 self.drop_drawer();
                 let Some(services) = &self.services else { return };
@@ -429,6 +470,10 @@ impl App {
             Go::Plugin(i) => self.drawer.as_ref().and_then(|d| d.plugin(i)),
             _ => None,
         };
+        let entry = match go {
+            Go::Entry(i) => self.drawer.as_ref().and_then(|d| d.entry(i)),
+            _ => None,
+        };
         self.drop_drawer();
         let Some(services) = &self.services else { return };
         let (t, bounds) = (&self.theme, self.canvas.bounds());
@@ -441,7 +486,13 @@ impl App {
             Go::Highlights => Action::Push(Box::new(zen::highlights::Highlights::new(t, bounds, store, waker))),
             Go::Stats => Action::Push(Box::new(crate::screens::stats::StatsScreen::new(t, bounds, store, waker))),
             Go::Plugins => Action::Push(Box::new(zen::plugins::Plugins::new(t, bounds, store, waker))),
-            Go::Setup => Action::Push(Box::new(zen::setup::Setup::new(t, bounds, store, waker))),
+            Go::Settings => Action::Push(Box::new(zen::settings::Settings::new(t, bounds, store, waker))),
+            Go::Formats => Action::Push(Box::new(zen::settings::Settings::formats(t, bounds, store, waker))),
+            Go::Networks => Action::Push(Box::new(zen::networks::Networks::new(t, bounds, store, waker))),
+            Go::Entry(_) => {
+                let Some(entry) = entry else { return };
+                panel(Request { title: entry.title, book: open_book(), menu: Some(entry.id), ..Request::default() })
+            }
             Go::Koreader => panel(Request { title: "KOReader".into(), book: open_book(), ..Request::default() }),
             Go::Menu(id, title) => {
                 panel(Request { title: title.into(), menu: Some(id.into()), ..Request::default() })
@@ -450,16 +501,103 @@ impl App {
                 let Some((name, title)) = plugin else { return };
                 panel(Request { title, book: open_book(), plugin: Some(name), ..Request::default() })
             }
-            Go::Home | Go::View(_) | Go::Search | Go::LastBook | Go::Rescan => {
-                self.to_books();
+            Go::Home | Go::View(_) | Go::Search | Go::LastBook | Go::Rescan | Go::Recent(_) => {
+                self.show_books();
                 return self.with_screen(|screen, cx| screen.on_top_drawer_book(TopDrawerBookAction::Go(go), cx));
             }
         };
         self.apply(action);
     }
 
+    /// Does what a button or tab stands for, wherever it is.
+    pub(super) fn run(&mut self, what: crate::zen::Do) {
+        use crate::screens::{Action, zen};
+        use crate::zen::host::{Request, open_book};
+        use crate::zen::{Config, Do, Tab, Target};
+        let Some(services) = &self.services else { return };
+        let (store, waker) = (services.store.clone(), services.waker.clone());
+        match what {
+            Do::View(Tab::Online) => self.drawer_go(Go::Online),
+            Do::View(Tab::Highlights) => self.drawer_go(Go::Highlights),
+            Do::View(Tab::Stats) => self.drawer_go(Go::Stats),
+            Do::View(Tab::Plugins) => self.drawer_go(Go::Plugins),
+            Do::View(Tab::Settings) => self.drawer_go(Go::Settings),
+            Do::View(Tab::Continue) => self.drawer_go(Go::LastBook),
+            Do::View(Tab::Launcher) => {
+                let screen = zen::launcher::Launcher::new(&self.theme, self.canvas.bounds(), store);
+                self.apply(Action::Push(Box::new(screen)));
+            }
+            Do::View(Tab::Custom(i)) => {
+                let Some(custom) = Config::load(&store).customs.get(usize::from(i)).cloned() else { return };
+                let mut request = Request { title: custom.title, book: open_book(), ..Request::default() };
+                match custom.target {
+                    Target::Plugin(name) => request.plugin = Some(name),
+                    Target::Menu(id) => request.menu = Some(id),
+                    _ => return self.drawer_go(Go::View(Tab::Custom(i))),
+                }
+                let panel = zen::panel::Panel::new(&self.theme, self.canvas.bounds(), &store, waker, &request);
+                self.apply(Action::Push(Box::new(panel)));
+            }
+            Do::View(tab) => self.drawer_go(Go::View(tab)),
+            Do::Tile(tile) => self.press_tile(tile),
+            Do::Networks => self.drawer_go(Go::Networks),
+            Do::Koreader => self.drawer_go(Go::Koreader),
+            Do::Incognito => {
+                let off = crate::zen::incognito();
+                let text = if off { "Incognito off" } else { "Incognito: books read now stay out of History and the statistics" };
+                self.zen_update(text, |c| c.incognito = !c.incognito);
+            }
+            Do::Lockdown if crate::zen::lockdown().is_some() => {
+                self.toast = Some(Toast::new("Hold the Lockdown button in Controls to unlock".to_owned(), None, Instant::now()));
+                self.needs_redraw = true;
+            }
+            Do::Lockdown => self.zen_update("Locked. Hold the same button in Controls to unlock", |c| c.lockdown.on = true),
+        }
+    }
+    fn zen_update(&mut self, toast: &str, edit: impl FnOnce(&mut crate::zen::Config)) {
+        let Some(services) = &self.services else { return };
+        crate::zen::Config::update(&services.store, edit);
+        self.toast = Some(Toast::new(toast.to_owned(), None, Instant::now()));
+        self.needs_redraw = true;
+    }
+
+    /// The evening's or the day's light and night mode, when the schedule
+    /// goes from one to the other.
+    pub(super) fn zen_schedule(&mut self, now: Instant) {
+        let Some(services) = &self.services else { return };
+        let schedule = crate::zen::Config::load(&services.store).schedule;
+        self.zen_due = schedule.on().then(|| now + std::time::Duration::from_secs(60));
+        if !schedule.on() {
+            self.zen_evening = None;
+            return;
+        }
+        let unix = crate::update::unix_now();
+        let local = unix as i64 + i64::from(crate::clock::utc_offset(unix).unwrap_or(0));
+        let evening = schedule.is_evening((local.rem_euclid(86_400) / 60) as u16);
+        if self.zen_evening.replace(evening) == Some(evening) {
+            return;
+        }
+        if schedule.night && self.dark_mode() != evening {
+            if let Err(e) = services.store.update_settings(|s| s.dark_mode = evening) {
+                log::warn!("saving scheduled night mode: {e:#}");
+            }
+            self.switch_dark(evening);
+        }
+        let (brightness, warmth) = if evening { schedule.evening } else { schedule.day };
+        if let Some(mut light) = self.frontlight.filter(|_| schedule.brightness || schedule.warmth) {
+            if schedule.brightness {
+                light.brightness = brightness.min(self.light_range.brightness);
+            }
+            if schedule.warmth {
+                light.warmth = light.warmth.map(|_| warmth.min(self.light_range.warmth));
+            }
+            self.frontlight = Some(light);
+            self.light_request = Some(light);
+        }
+    }
+
     /// Closes every screen over Home and Library.
-    fn to_books(&mut self) {
+    fn show_books(&mut self) {
         if self.stack.len() < 2 {
             return;
         }

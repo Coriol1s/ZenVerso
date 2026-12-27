@@ -8,6 +8,9 @@ use super::*;
 
 impl Reader {
     pub fn receive(&mut self, reply: Reply, cx: &mut EventCx) {
+        if self.browser_reply(&reply, cx) {
+            return;
+        }
         match reply {
             reply @ Reply::Resolved { generation, preview, revision, .. } if generation == self.cache.generation => {
                 let current = if preview {

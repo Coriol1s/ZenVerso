@@ -56,6 +56,8 @@ pub struct Request {
     pub plugin: Option<String>,
     /// The entry of KOReader's menu that opens at once, by its id.
     pub menu: Option<String>,
+    /// Only writes where KOReader's menu puts things (`super::menu`).
+    pub layout: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,7 +77,7 @@ pub fn koreader() -> Option<PathBuf> {
 pub fn home(store: &Store) -> PathBuf {
     store.root().join("koreader")
 }
-fn script() -> PathBuf {
+pub(super) fn script() -> PathBuf {
     match &crate::platform::storage::paths().install_root {
         Some(root) => root.join("zenverso/host/host.lua"),
         None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist/kindle/host/host.lua"),
@@ -91,7 +93,11 @@ struct Shared {
 impl Shared {
     fn new(dir: &Path, len: usize) -> Result<Self> {
         std::fs::create_dir_all(dir)?;
-        let path = dir.join(format!("zenverso-screen-{}", std::process::id()));
+        let path = {
+            static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            dir.join(format!("zenverso-screen-{}-{n}", std::process::id()))
+        };
         let file = std::fs::File::options().read(true).write(true).create(true).truncate(true).open(&path)?;
         file.set_len(len as u64)?;
         // SAFETY: a fresh mapping of a file of exactly `len` bytes.
@@ -120,9 +126,19 @@ pub struct Host {
     leaving: Option<Instant>,
 }
 
+/// Panels opened since the start. Reading the menu gives way to one: both
+/// would write KOReader's settings.
+static PANELS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub(super) fn panels() -> u32 {
+    PANELS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Host {
     pub fn start(store: &Store, request: &Request, size: (i32, i32), dpi: u32, waker: Waker) -> Result<Self> {
         let koreader = koreader().context("KOReader isn't on this device")?;
+        if !request.layout {
+            PANELS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let (width, height) = size;
         let color = store.color_mode() != crate::gfx::ColorMode::Gray8;
         let shared =
@@ -132,7 +148,7 @@ impl Host {
         unsafe { libc::fcntl(theirs.as_raw_fd(), libc::F_SETFD, 0) };
         let home = home(store);
         std::fs::create_dir_all(home.join("plugins"))?;
-        let log = std::fs::File::create(home.join("host.log"))?;
+        let log = std::fs::File::create(home.join(if request.layout { "menu.log" } else { "host.log" }))?;
         let mut command = Command::new(koreader.join("luajit"));
         command
             .arg(script())
@@ -145,6 +161,7 @@ impl Host {
             .env("ZEN_FD", theirs.as_raw_fd().to_string())
             .env("ZEN_KINDLE", if cfg!(feature = "kindle") { "1" } else { "0" })
             .env("KO_HOME", &home)
+            .env("LC_ALL", "en_US.UTF-8")
             .env("STARDICT_DATA_DIR", "data/dict")
             .env("EXT_FONT_DIR", "/usr/java/lib/fonts;/mnt/us/fonts")
             .stdin(Stdio::null())
@@ -158,6 +175,9 @@ impl Host {
         if let Some(id) = &request.menu {
             command.env("ZEN_MENU", id);
         }
+        if request.layout {
+            command.env("ZEN_LAYOUT", "1");
+        }
         if let Some(book) = &request.book {
             // Verso writes a PDF's or comic's place as `pdf:<page>`.
             command.env("ZEN_BOOK", &book.path).env("ZEN_PLACE", book.place.trim_start_matches("pdf:"));
@@ -167,6 +187,7 @@ impl Host {
         let (tx, events) = channel();
         let socket = Arc::new(socket);
         let (reader, id) = (socket.clone(), request.book.as_ref().map(|b| b.id.clone()));
+        let wifi = store.wifi();
         std::thread::Builder::new().name("zen-host".into()).spawn(move || {
             let mut buffer = [0u8; 4096];
             loop {
@@ -182,6 +203,10 @@ impl Host {
                     }
                     Message::Picked(path) => {
                         *PICKED.lock_unpoisoned() = Some(path);
+                        continue;
+                    }
+                    Message::Wifi => {
+                        wifi.set_manual(true);
                         continue;
                     }
                     Message::Unknown => continue,
@@ -255,6 +280,7 @@ enum Message {
     Event(Event),
     Place(String),
     Picked(PathBuf),
+    Wifi,
     Unknown,
 }
 fn parse(message: &str) -> Message {
@@ -271,6 +297,7 @@ fn parse(message: &str) -> Message {
             Some(path) if path.starts_with('/') => Message::Picked(path.into()),
             _ => Message::Unknown,
         },
+        "W" => Message::Wifi,
         "N" => match parts.next().and_then(|n| n.parse::<u32>().ok()) {
             Some(page) => Message::Place(format!("pdf:{page}")),
             None => Message::Unknown,

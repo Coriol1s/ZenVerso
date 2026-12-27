@@ -186,6 +186,9 @@ impl Reader {
                 return Action::None;
             }
         }
+        if matches!(g, Gesture::LongPress(_)) && crate::zen::lockdown().is_some_and(|l| l.lookup) {
+            return Action::None;
+        }
         if self.pending_turn && matches!(g, Gesture::LongPress(_)) {
             self.commit_turn(cx);
         }
@@ -450,6 +453,7 @@ impl Reader {
                         };
                     }
                     Some(MenuEvent::Close) => self.overlay = Overlay::None,
+                    Some(MenuEvent::Pages) => self.open_pages(cx),
                     Some(MenuEvent::Contents) => self.open_contents(cx.theme),
                     Some(MenuEvent::Search) => self.open_search(None, cx),
                     Some(MenuEvent::Bookmark) => self.toggle_bookmark(false, true, cx),
@@ -661,6 +665,20 @@ impl Reader {
             Overlay::ImageViewer(viewer) => {
                 if viewer.on_gesture(&g, cx) {
                     self.overlay = Overlay::None;
+                }
+            }
+            Overlay::Pages(view) => {
+                let event = view.on_gesture(&g);
+                if !matches!(g, Gesture::Move(_)) {
+                    cx.redraw();
+                }
+                match event {
+                    Some(pages::PagesEvent::Close) => self.menu(cx),
+                    Some(pages::PagesEvent::Go(page)) => {
+                        self.overlay = Overlay::None;
+                        self.jump_away_to_page(page, cx);
+                    }
+                    None => self.ask_pages(),
                 }
             }
             Overlay::Contents(contents) => {

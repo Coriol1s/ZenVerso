@@ -537,7 +537,7 @@ impl Worker {
         let mut queued = Vec::new();
         let mut rescan = false;
         for change in changes {
-            let needs_scan = !matches!(change, PathChange::Add(_));
+            let needs_scan = !matches!(change, PathChange::Add(_) | PathChange::Details(..));
             rescan |= needs_scan;
             state.revision += 1;
             let rev = state.revision;

@@ -169,7 +169,8 @@ impl Books {
                 cx.refresh(self.screen, RefreshMode::Clean);
             }
         }
-        if settings.library_view != self.view {
+        let per_tab = self.zen.as_ref().is_some_and(|z| z.view_per_tab());
+        if settings.library_view != self.view && !per_tab {
             self.choices_unsaved = false;
             self.switch_view(settings.library_view, cx.theme);
             if !self.is_home() {

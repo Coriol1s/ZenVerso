@@ -322,6 +322,12 @@ impl Books {
                     self.open_group_menu(i, g.pos(), cx.theme);
                 } else {
                     let (group, series) = (tile.group.clone(), tile.series.clone());
+                    if !self.in_groups() {
+                        // A series tile in a folder; Back returns to it.
+                        self.navigation.set_page(self.pager.page);
+                        self.from_folder = true;
+                        self.navigation.browse = library::groups::Browse::Series;
+                    }
                     self.open_group(Some(group), series, cx);
                 }
                 self.apply_pending(cx);
@@ -339,7 +345,9 @@ impl Books {
             }
         }
         if let Some((id, long)) = selected {
-            if long {
+            if long && crate::zen::lockdown().is_some_and(|l| l.context) {
+                cx.redraw();
+            } else if long {
                 self.open_menu(id, g.pos(), cx.theme);
             } else {
                 self.open(id, cx);

@@ -80,7 +80,7 @@ The first time it starts, ZenVerso looks for ZenOS, Verso and KOReader and offer
 
 - Plugins you already have need no reinstalling: ZenVerso runs them from KOReader's folder.
 - Everything is **copied**. Your ZenOS, Verso and KOReader are not changed.
-- To run it again later: pull down the menu → **ring tab** → *Import, backup and restore*.
+- To run it again later: **ring tab** → *Extras* → *Import, backup and restore*.
 - For positions and highlights made in KOReader, tap *Import KOReader progress and
   highlights* on the same page.
 
@@ -92,22 +92,47 @@ Swipe up or tap the arrow to close it.
 | Tab | What is there |
 | --- | --- |
 | **1. Controls** (switches) | Wi-Fi, Exit, Sleep, Restart; brightness, and warmth on the thermometer side |
-| **2. Launcher** (dots) | Get books, Highlights, Stats, Wi-Fi transfer, pinned plugins |
-| **3. Files** (cabinet) | Library view (folders, all books, authors, series, genres), rescan, library folders, covers, send books over Wi-Fi, browse files |
-| **4. Settings** (gear) | Frontlight, Night mode, Network, Screen, Taps and gestures, Navigation, Document, Language, Device |
-| **5. Tools** (crossed tools) | **Your plugins**, and *Browse and install plugins* |
-| **6. Search** (magnifier) | Search in this book, file search, find books online, dictionary, vocabulary builder, Wikipedia, calibre search, OPDS catalogs |
+| **2. Launcher** (dots) | The buttons and folders you choose, pinned plugins, the last books read |
+| **3. Files** (cabinet) | Library view (folders, all books, authors, series, genres, status, languages, collections, history), **Formats to show**, rescan, library folders, covers, send books over Wi-Fi, browse files |
+| **4. Settings** (gear) | Frontlight, Night mode, **Wi-Fi networks**, Network, Screen, Taps and gestures, Navigation, Document, Language, Device |
+| **5. Tools** (crossed tools) | **Your plugins**, More tools, and *Browse and install plugins* |
+| **6. Search** (magnifier) | Search in this book, file search, find books online, dictionary, vocabulary builder, Wikipedia, calibre search, OPDS catalogs, and **plugins that belong under Search** |
 | **7. Main menu** (three lines) | History, Open last document, Favorites, Collections, Bookmark browser, **Update**, Help, Exit |
-| **8. ZenVerso settings** (ring) | Home and tab layout, library, reader, interface and general settings, **Import, backup and restore**, KOReader, About |
+| **8. Settings** (ring) | Opens the settings window: Home, Library, Reader, Interface, General, Extras, KOReader, About, with search |
 | **9. Home** (house) | Back to Home from anywhere, closing the open book |
 
 **While reading:** tap the middle of the page for the reader's own menu (text size, contents,
-bookmarks, search). Hold a word to look it up, or drag to highlight.
+**Pages**, bookmarks, search). *Pages* shows nine pages at a time as small pictures; tap one to
+go there. Hold a word to look it up, or drag to highlight.
 
-**Changing Home:** ring tab → *Home*. Tap a widget to change its size, use the arrows to move
-it, and tap its circle to turn it off. The bottom tabs are further down the same page.
+### The settings window
 
-**Changing the Controls buttons:** ring tab → *Interface* → *Top Drawer*.
+Tap the **ring tab**. Everything below is in it, and the magnifier at the top searches it.
+
+| To do this | Go to |
+| --- | --- |
+| Change Home's widgets, order and sizes, or save presets | *Home* |
+| Hide books by format | *Library* → *Formats to show* |
+| Make or delete collections | *Library* → *Collections* |
+| Show New and Favorites marks, or series as folders | *Library* |
+| Set the page and text tones for day and night | *Reader* → *Reader themes* |
+| Choose the bottom tabs | *Interface* → *Tab bar* |
+| Choose the round buttons | *Interface* → *Controls* |
+| Choose the Launcher's buttons and folders | *Interface* → *Launcher* |
+| Make a shortcut to a plugin, folder, genre or collection | *Interface* → *Your shortcuts* |
+| Use your own icons | Put `.svg` files in `zenverso/data/icons` |
+| Pick a Wi-Fi network | *General* → *Wi-Fi networks* |
+| Set light, warmth and night mode by the clock | *General* |
+| Read without a trace (Incognito), or lock the app (Lockdown) | *Extras* |
+| Import, back up or restore | *Extras* → *Import, backup and restore* |
+
+In a list, tap a row's **circle** to turn it on or off and the **arrows** to move it.
+
+**Hold a book** to mark it finished, pin it to Home, add it to Favorites or a collection, or
+**edit its details**. Details can be looked up at Open Library and Google Books. The book's file
+is never changed.
+
+**Lockdown** leaves only Controls in the menu. To unlock, *hold* the Lockdown button there.
 
 ## Key features
 
@@ -116,8 +141,9 @@ it, and tap its circle to turn it off. The bottom tabs are further down the same
   file list.
 - **Home widgets you can resize:** clock, current book, reading stats, goal, book strip,
   quote, random unread book.
-- **Shelves** by author, series and genre, and a view of book **spines** (Library → sort
-  button).
+- **Shelves** by author, series, genre, status, language and collection, reading history, and a
+  view of book **spines** (Library → sort button).
+- **A page browser** with small pictures of the pages.
 - **All highlights in one place:** main menu → *Bookmark browser*.
 - **Find books online:** Project Gutenberg, the Internet Archive's free books and your own
   OPDS catalogues.
@@ -126,12 +152,15 @@ it, and tap its circle to turn it off. The bottom tabs are further down the same
 
 ## Plugins
 
-- **Open:** menu → **Tools** → tap the plugin. With a book open, the plugin works on that
+- **Open:** each plugin is under the same tab as in KOReader and ZenOS. Most are in **Tools**,
+  some in **Search** or *More tools*. ZenVerso reads this from KOReader itself, including your
+  own `filemanager_menu_order.lua`, about 20 seconds after it starts. With a book open, the plugin works on that
   book, and the reader follows if the plugin moves the page.
 - **Install:** Tools → *Browse and install plugins* → *Browse*. The list is every GitHub
   project tagged `koreader-plugin`.
 - **Pin to the launcher, update or remove:** hold a plugin in that screen. Only plugins
   installed from ZenVerso can be removed there.
+- **Internet:** a plugin that needs the internet turns Wi-Fi on and waits until it works.
 - **Logins** are copied from KOReader when you import. A login changed in one app afterwards
   is not carried to the other; import again to copy it over.
 
@@ -169,7 +198,7 @@ and publishes it; Kindles then offer it.
 
 ## Backup, restore and removal
 
-- **Back up:** ring tab → *Import, backup and restore* → *Back up everything now*. The file
+- **Back up:** ring tab → *Extras* → *Import, backup and restore* → *Back up everything now*. The file
   goes to `zenverso-backups` on the Kindle. **It contains your plugin logins,** so do not
   share it.
 - **Restore:** tap the backup in the same list.
@@ -180,12 +209,17 @@ and publishes it; Kindles then offer it.
 | --- | --- |
 | `zenverso/` | The app |
 | `zenverso/data/` | Settings, positions, highlights |
+| `zenverso/data/zen.json` | Tabs, Home, Controls, Launcher and the rest of the settings window |
+| `zenverso/data/zen-collections.json`, `zen-details.json` | Collections, and book details you corrected |
 | `zenverso/data/koreader/` | Plugins' settings and logins, and plugins installed here |
 | `zenverso-backups/` | Backups |
 | `Books/` | Books downloaded from *Find books online* |
 
 ## Limits
 
+- Home widgets that other KOReader plugins draw into ZenOS's Home cannot be shown here.
+- ZenOS's pinned pages are the reader's bookmarks here.
+- Choosing a Wi-Fi network needs KOReader in the `koreader` folder.
 - Only one app can use the screen: exit KOReader or Verso before starting ZenVerso.
 - KOReader keeps its own highlights. Highlights made in ZenVerso are not in KOReader's
   files, so its *Export highlights* plugin does not see them; ZenVerso's reader has its own
@@ -203,14 +237,8 @@ cargo run -p verso -- --device pw5      # simulator
 scripts/package.sh                      # Kindle release in target/package/<version>/
 ```
 
-| Part | Where |
-| --- | --- |
-| Home, tab bar | `crates/verso/src/screens/books/zen_home.rs`, `zen/mod.rs` |
-| Pull-down menu | `screens/top_drawer/zen.rs` |
-| Plugins, and KOReader in a panel | `zen/plugins.rs`, `zen/host.rs`, `screens/zen/panel.rs`, `dist/kindle/host/host.lua` |
-| Import and backup | `zen/import.rs`, `zen/backup.rs` |
-| Highlights, Get books, layout | `screens/zen/` |
-| Updates | `crates/verso-update`, `crates/verso/src/update`, `.github/workflows/release.yml` |
+**[docs/zenverso.md](docs/zenverso.md)** explains how everything ZenVerso adds is built and
+which file it is in.
 
 Verso's [architecture notes](docs/architecture.md) and [user guide](docs/user-guide.md)
 describe the reader in detail.

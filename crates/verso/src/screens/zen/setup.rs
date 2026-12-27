@@ -1,5 +1,4 @@
-//! Layout & backup: Home's widgets (show, order, size), the tab bar, the
-//! import from Verso and ZenOS, and backups.
+//! Import, backup and restore: bringing over Verso and ZenOS, and backups.
 use super::{Job, Page, failed};
 use crate::geom::Rect;
 use crate::gfx::Icon;
@@ -11,15 +10,11 @@ use crate::ui::theme::Theme;
 use crate::ui::widget::DrawCx;
 use crate::ui::widgets::{ListEvent, MenuEvent, PopupMenu, Row};
 use crate::zen::import::{self, Sources};
-use crate::zen::{Config, MAX_TABS, RESTART, Placed, SIZES, Tab, Widget, backup};
+use crate::zen::{RESTART, backup};
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Item {
-    Widget(Widget),
-    Tab(Tab),
-    Labels,
-    Clock,
     Import,
     Progress,
     Backup,
@@ -34,7 +29,6 @@ pub struct Setup {
     page: Page,
     store: Store,
     waker: Waker,
-    config: Config,
     sources: Sources,
     items: Vec<Item>,
     job: Option<Job<Done>>,
@@ -45,8 +39,7 @@ pub struct Setup {
 impl Setup {
     pub fn new(t: &Theme, screen: Rect, store: Store, waker: Waker) -> Self {
         let mut this = Self {
-            page: Page::new(t, screen, "Layout & backup", 0),
-            config: Config::load(&store),
+            page: Page::new(t, screen, "Import, backup and restore", 0),
             sources: import::find(),
             store,
             waker,
@@ -83,91 +76,12 @@ impl Setup {
             let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
             add(Item::Restore(path), Row::new(format!("Restore {name}")).icon(Icon::Refresh).chevron());
         }
-        let shown = self.config.home.len();
-        for (i, p) in self.config.home.iter().enumerate() {
-            let row = Row::new(p.widget.label()).sub(format!("Home widget · size {} of {SIZES}, tap to change", p.size));
-            add(Item::Widget(p.widget), row.rank(Some(i + 1)).reorder(i > 0, i + 1 < shown));
-        }
-        for w in Widget::ALL.into_iter().filter(|w| !self.config.home.iter().any(|p| p.widget == *w)) {
-            add(Item::Widget(w), Row::new(w.label()).sub("Home widget · off").rank(None));
-        }
-        let tabs = self.config.tabs.len();
-        for (i, tab) in self.config.tabs.iter().enumerate() {
-            let row = Row::new(tab.label()).sub("Tab").icon(tab.icon());
-            let row = if *tab == Tab::Home { row.pinned(i + 1) } else { row.rank(Some(i + 1)) };
-            add(Item::Tab(*tab), row.reorder(i > 0, i + 1 < tabs));
-        }
-        for tab in Tab::ALL.into_iter().filter(|t| !self.config.tabs.contains(t)) {
-            add(Item::Tab(tab), Row::new(tab.label()).sub("Tab · off").icon(tab.icon()).rank(None));
-        }
-        add(Item::Labels, Row::new("Tab names").sub("Under the icons").toggle(self.config.tab_labels));
-        add(Item::Clock, Row::new("24-hour clock").sub("On Home").toggle(self.config.clock_24h));
         self.items = items;
         self.page.set(rows, t);
-    }
-    fn edit(&mut self, cx: &mut EventCx, change: impl FnOnce(&mut Config)) {
-        self.config = Config::update(&self.store, change);
-        self.rows(cx.theme);
-    }
-    fn shift(&mut self, item: &Item, by: isize, cx: &mut EventCx) {
-        let item = item.clone();
-        self.edit(cx, |c| {
-            fn swap<T>(list: &mut [T], at: Option<usize>, by: isize) {
-                if let Some(at) = at
-                    && let Some(to) = at.checked_add_signed(by).filter(|&to| to < list.len())
-                {
-                    list.swap(at, to);
-                }
-            }
-            match item {
-                Item::Widget(w) => {
-                    let at = c.home.iter().position(|p| p.widget == w);
-                    swap(&mut c.home, at, by);
-                }
-                Item::Tab(t) => {
-                    let at = c.tabs.iter().position(|x| *x == t);
-                    swap(&mut c.tabs, at, by);
-                }
-                _ => {}
-            }
-        });
-    }
-    /// The circle at a row's left: shows or hides the widget or tab.
-    fn toggle(&mut self, item: &Item, cx: &mut EventCx) {
-        if let Item::Tab(tab) = item
-            && !self.config.tabs.contains(tab)
-            && self.config.tabs.len() >= MAX_TABS
-        {
-            cx.toast(format!("The bar holds {MAX_TABS} tabs. Turn one off first."), None);
-            return;
-        }
-        let item = item.clone();
-        self.edit(cx, |c| match item {
-            Item::Widget(w) if c.home.iter().any(|p| p.widget == w) => c.home.retain(|p| p.widget != w),
-            Item::Widget(w) => c.home.push(Placed { widget: w, size: 1 }),
-            Item::Tab(t) if c.tabs.contains(&t) => c.tabs.retain(|x| *x != t),
-            Item::Tab(t) => c.tabs.push(t),
-            _ => {}
-        });
     }
     fn tapped(&mut self, i: usize, g: &Gesture, cx: &mut EventCx) -> Action {
         let Some(item) = self.items.get(i).cloned() else { return Action::None };
         match &item {
-            Item::Widget(w) if self.config.home.iter().any(|p| p.widget == *w) => {
-                let w = *w;
-                self.edit(cx, |c| {
-                    for p in c.home.iter_mut().filter(|p| p.widget == w) {
-                        p.size = p.size % SIZES + 1;
-                    }
-                });
-            }
-            Item::Widget(_) | Item::Tab(_) => {
-                if item != Item::Tab(Tab::Home) {
-                    self.toggle(&item, cx);
-                }
-            }
-            Item::Labels => self.edit(cx, |c| c.tab_labels = !c.tab_labels),
-            Item::Clock => self.edit(cx, |c| c.clock_24h = !c.clock_24h),
             Item::Import if self.job.is_none() => {
                 if self.sources == Sources::default() {
                     cx.toast("No Verso or ZenOS setup found on this device", None);
@@ -227,24 +141,8 @@ impl Screen for Setup {
         if self.page.top.on_gesture(&g) {
             return Action::Pop;
         }
-        match self.page.on_gesture(&g, cx) {
-            Some(ListEvent::Tapped(i)) => return self.tapped(i, &g, cx),
-            Some(ListEvent::Lead(i)) => {
-                if let Some(item) = self.items.get(i).cloned() {
-                    self.toggle(&item, cx);
-                }
-            }
-            Some(ListEvent::Up(i)) => {
-                if let Some(item) = self.items.get(i).cloned() {
-                    self.shift(&item, -1, cx);
-                }
-            }
-            Some(ListEvent::Down(i)) => {
-                if let Some(item) = self.items.get(i).cloned() {
-                    self.shift(&item, 1, cx);
-                }
-            }
-            _ => {}
+        if let Some(ListEvent::Tapped(i)) = self.page.on_gesture(&g, cx) {
+            return self.tapped(i, &g, cx);
         }
         Action::None
     }

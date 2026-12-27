@@ -140,7 +140,7 @@ impl TopDrawer {
         Some(if row == 0 { DrawerEvent::LightSwitch(light) } else { DrawerEvent::Light(light) })
     }
 
-    fn activate(&mut self, tile: Tile) -> Option<DrawerEvent> {
+    pub(crate) fn activate(&mut self, tile: Tile) -> Option<DrawerEvent> {
         let net = &self.press_net.take().unwrap_or_else(|| self.net.clone());
         match tile {
             Tile::Wifi if net.wifi_pending.is_some() => None,

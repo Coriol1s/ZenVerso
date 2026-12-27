@@ -101,6 +101,10 @@ impl Books {
                 folder.map_or_else(Vec::new, |f| f.indices.clone())
             }
         };
+        if in_library && !in_groups && self.zen.as_ref().is_some_and(|z| z.series_folders()) {
+            self.fold_series(&mut shown);
+        }
+        let books = &self.index.books;
         if !in_series {
             sort::order_by_keys(books, self.sort_keys.get(books, self.sort, &ranks), &mut shown);
         }
@@ -589,6 +593,7 @@ impl Books {
         let previous = self.grid.rect();
         self.switch_view(view, cx.theme);
         self.choices_unsaved = true;
+        self.keep_view();
         self.refresh_grid(cx, previous);
     }
     /// Shows `view` from the page holding the first item on screen now.

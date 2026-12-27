@@ -94,11 +94,30 @@ impl Books {
     }
     /// The groups of the view shown; None while Status waits for states.
     pub(super) fn view_groups(&mut self) -> Option<Arc<Groups>> {
-        if self.navigation.browse == Browse::Status { self.status_groups() } else { Some(self.groups()) }
+        match self.navigation.browse {
+            Browse::Status => self.status_groups(),
+            browse @ (Browse::Languages | Browse::Collections) => {
+                let members = groups::members(&self.collections);
+                let own = if browse == Browse::Languages {
+                    Groups::languages(&self.index, &members)
+                } else {
+                    Groups::shelves(&self.index, &members, &crate::zen::collections::Shelves::load(&self.store))
+                };
+                let groups = Arc::new(Groups { own, ..Groups::default() });
+                self.previews.forget_groups(browse.place_key());
+                self.own_groups = Some(groups.clone());
+                Some(groups)
+            }
+            _ => Some(self.groups()),
+        }
     }
     /// The groups of the view shown, if built already.
     fn built_groups(&self) -> Option<&Arc<Groups>> {
-        if self.navigation.browse == Browse::Status { self.status_groups.as_ref() } else { self.groups.as_ref() }
+        match self.navigation.browse {
+            Browse::Status => self.status_groups.as_ref(),
+            Browse::Languages | Browse::Collections => self.own_groups.as_ref(),
+            _ => self.groups.as_ref(),
+        }
     }
     /// Status is waiting for reading states.
     pub(super) fn status_waiting(&self) -> bool {
@@ -142,6 +161,20 @@ impl Books {
         if self.navigation.browse == Browse::Books {
             return GroupView { books: groups::members(&self.collections), ..empty };
         }
+        if self.navigation.browse == Browse::History {
+            let opened = self.store.opened().unwrap_or_default();
+            if !self.previews.has_order() {
+                self.previews.set_order(&opened);
+            }
+            let ranks = self.previews.ranks().unwrap_or_default();
+            let books = &self.index.books;
+            let mut read: Vec<(u32, usize)> = groups::members(&self.collections)
+                .into_iter()
+                .filter_map(|i| Some((ranks.get(books[i].id.as_str()).copied()?, i)))
+                .collect();
+            read.sort_unstable();
+            return GroupView { books: read.into_iter().map(|(_, i)| i).collect(), in_series: true, ..empty };
+        }
         let Some(groups) = self.view_groups() else { return empty };
         let nav = &self.navigation;
         let browse = nav.browse;
@@ -166,6 +199,9 @@ impl Books {
     /// Inside a series, books keep series order and Sort is hidden.
     pub(super) fn in_series(&self) -> bool {
         let nav = &self.navigation;
+        if nav.browse == Browse::History {
+            return true;
+        }
         self.in_groups()
             && nav
                 .group
@@ -216,7 +252,7 @@ impl Books {
         }
         if self.navigation.group.is_none() {
             let browse = self.navigation.browse;
-            let count = if browse == Browse::Books { self.books.len() } else { self.tiles.len() };
+            let count = if matches!(browse, Browse::Books | Browse::History) { self.books.len() } else { self.tiles.len() };
             if browse == Browse::Series
                 && let Some(last) = self.tiles.last().filter(|tile| tile.group.is_empty())
             {
@@ -273,6 +309,10 @@ impl Books {
         let old_grid = self.grid.rect();
         self.navigation.set_page(self.pager.page);
         self.navigation.browse = browse;
+        self.from_folder = false;
+        if let Some(view) = self.view_for(browse) {
+            self.view = view;
+        }
         (self.navigation.group, self.navigation.series) = (None, None);
         if browse == Browse::Folders {
             self.navigation.folder = self.collections.single_root(&self.roots).map(std::path::Path::to_owned);
@@ -300,8 +340,27 @@ impl Books {
     }
     /// Back: from a series to its group, from a group to the view's top.
     pub(super) fn group_back(&mut self, cx: &mut EventCx) {
+        if std::mem::take(&mut self.from_folder) && self.navigation.series.is_none() {
+            self.navigation.browse = Browse::Folders;
+            return self.open_group(None, None, cx);
+        }
         let group = self.navigation.series.is_some().then(|| self.navigation.group.clone()).flatten();
         self.open_group(group, None, cx);
+    }
+    /// Puts books of one series in the folder behind a tile of their own.
+    pub(super) fn fold_series(&mut self, shown: &mut Vec<usize>) {
+        let here: HashSet<usize> = shown.iter().copied().collect();
+        let groups = self.groups();
+        let mut folded = HashSet::new();
+        for group in groups.series.iter().filter(|g| !g.key.is_empty()) {
+            let books: Vec<usize> = group.books.iter().copied().filter(|i| here.contains(i)).collect();
+            if books.len() >= 2 {
+                folded.extend(books.iter().copied());
+                let tile = GroupTile::new(Browse::Series, &group.key, None, group, self.l10n);
+                self.tiles.push(GroupTile { books, ..tile });
+            }
+        }
+        shown.retain(|i| !folded.contains(i));
     }
     pub(super) fn tile(&self, i: usize) -> Option<&GroupTile> {
         i.checked_sub(self.folders.len()).and_then(|i| self.tiles.get(i))

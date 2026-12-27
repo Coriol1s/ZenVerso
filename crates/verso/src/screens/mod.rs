@@ -82,6 +82,8 @@ pub enum Action {
     OpenTopDrawer,
     /// Open Settings (the list when `None`, or a specific page).
     OpenSettings(Option<settings::PageId>),
+    /// Do what a ZenVerso button or tab stands for.
+    Run(crate::zen::Do),
     /// Open the user guide as a book, from Help: Settings pops back to the
     /// Books screen, leaving any book open under it through the normal
     /// leave path, and the guide opens there. If the guide is already the

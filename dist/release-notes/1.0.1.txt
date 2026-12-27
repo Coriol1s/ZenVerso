@@ -1,0 +1,21 @@
+ZenOS's remaining features, in Rust, and plugins where your own menu has them.
+
+## New
+- Settings open in a window of their own, with search.
+- Plugins are under the same menu tab as in KOReader and ZenOS: Search plugins
+  under Search, the rest where they belong.
+- Wi-Fi networks: choose, join and forget them (gear tab, or hold Wi-Fi).
+- Formats to show: hide books in the Library by format.
+- Library views for History, Favorites, Collections, Languages and Status.
+- Collections of your own, and Edit details with online lookup, from a held book.
+- The Pages button in a book shows its pages as small pictures.
+- Choose the buttons in Controls and the Launcher, with folders, and shortcuts
+  to a plugin, folder, genre or collection.
+- Light, warmth and night mode by the clock; reader themes; Home presets.
+- Incognito and Lockdown.
+- Optional: series as folders, New and Favorites marks, a view for each tab,
+  your own icons.
+
+## Fixed
+- Plugins that need the internet turn Wi-Fi on and wait for it.
+- A plugin with a single action opens at once.

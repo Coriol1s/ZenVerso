@@ -8,7 +8,8 @@ use crate::gfx::{TextStyle, Weight};
 use crate::screens::settings::PageId;
 use crate::store::Store;
 use crate::ui::theme::INK3;
-use crate::zen::{Config, Tab, host, plugins};
+use crate::zen::menu::{self, Entry};
+use crate::zen::{Config, Do, Launch, Tab, host, plugins};
 
 /// Where a list entry leads when the drawer has no event of its own for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,7 +24,15 @@ pub enum Go {
     Highlights,
     Stats,
     Plugins,
-    Setup,
+    /// The settings window.
+    Settings,
+    /// Its page of formats to show.
+    Formats,
+    Networks,
+    /// The nth book in the Launcher.
+    Recent(usize),
+    /// `TopDrawer::entry(i)`.
+    Entry(usize),
     /// KOReader's own screens: its file list, or one entry of its menu with
     /// the panel's title.
     Koreader,
@@ -41,6 +50,10 @@ enum Act {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Sub {
+    /// KOReader's More tools.
+    More,
+    /// A folder in the Launcher.
+    Folder(usize),
     Views,
     Help,
     Exit,
@@ -49,13 +62,15 @@ enum Sub {
 struct Item {
     label: String,
     act: Act,
+    /// Shown as a round button (Launcher).
+    icon: Option<Icon>,
     more: bool,
     check: Option<bool>,
     /// A line under it.
     ends: bool,
 }
 fn item(label: impl Into<String>, act: Act) -> Item {
-    Item { label: label.into(), act, more: false, check: None, ends: false }
+    Item { label: label.into(), act, icon: None, more: false, check: None, ends: false }
 }
 fn go(label: &str, go: Go) -> Item {
     item(label, Act::Do(DrawerEvent::Zen(go)))
@@ -87,9 +102,15 @@ const TABS: [Icon; 9] = [
 ];
 const CONTROLS: usize = 0;
 const LAUNCHER: usize = 1;
+const FILES: usize = 2;
+const GEAR: usize = 3;
 const TOOLS: usize = 4;
 const SEARCH: usize = 5;
+const MAIN: usize = 6;
+const RING: usize = 7;
 const HOME: usize = 8;
+/// Books listed in the Launcher.
+pub(crate) const RECENT: usize = 3;
 
 /// KOReader's own order for Tools; other plugins follow by name.
 const ORDER: [&str; 12] = [
@@ -107,7 +128,7 @@ const ORDER: [&str; 12] = [
     "qrclipboard",
 ];
 /// Part of KOReader's device or file list, which ZenVerso replaces: they add
-/// nothing to its Tools menu.
+/// nothing here.
 const ELSEWHERE: [&str; 17] = [
     "autodim",
     "autostandby",
@@ -137,6 +158,8 @@ const ROWS: usize = 10;
 enum Hit {
     Tab(usize),
     Row(usize),
+    /// `ZenMenu::controls[i]`.
+    Control(usize),
     Previous,
     Next,
     Handle,
@@ -155,6 +178,14 @@ pub(super) struct ZenMenu {
     /// Folder name and title, in the order Tools shows them.
     plugins: Option<Vec<(String, String)>>,
     pinned: Vec<(String, String)>,
+    /// KOReader's menu, plugins in the places they have there.
+    menu: Vec<Entry>,
+    config: Config,
+    /// Controls' buttons that this device has.
+    controls: Vec<Do>,
+    recent: Vec<String>,
+    /// Lockdown leaves only Controls.
+    locked: bool,
     pressed: Option<Hit>,
     /// The slider moves warmth.
     warm: bool,
@@ -168,7 +199,7 @@ impl ZenMenu {
         if self.plugins.is_some() {
             return;
         }
-        let pinned = Config::load(&self.store).pinned;
+        let pinned = &self.config.pinned;
         let mut all: Vec<_> = plugins::installed(&self.store)
             .into_iter()
             .filter(|p| p.enabled && !ELSEWHERE.contains(&p.name.as_str()))
@@ -183,19 +214,41 @@ impl ZenMenu {
         self.plugins.as_ref()?.iter().position(|(n, _)| n == name)
     }
 
+    /// KOReader's entries in `tab`, or in one menu inside it: those of its
+    /// own that `own` knows, and every plugin's.
+    fn entries(&self, tab: &str, inside: Option<&str>, own: impl Fn(&Entry) -> Option<Item>) -> Vec<Item> {
+        let here = |e: &&Entry| e.tab == tab && inside.map_or(e.inside != "more_tools", |m| e.inside == m);
+        let from = |e: &Entry| {
+            own(e).or_else(|| {
+                let skip = matches!(tab, "setting" | "filemanager_settings") && ELSEWHERE.contains(&e.plugin.as_str());
+                let at = self.menu.iter().position(|x| x == e)?;
+                (!e.plugin.is_empty() && !skip).then(|| go(&e.title, Go::Entry(at)).more())
+            })
+        };
+        self.menu.iter().filter(here).filter_map(from).collect()
+    }
     fn list(&self, dark: bool, book: Option<&TopDrawerBook>) -> Vec<Item> {
         let koreader = host::koreader().is_some();
+        let view = |tab: Tab| go(tab.label(), Go::View(tab));
         if let Some(sub) = self.sub {
             let (title, rows) = match sub {
                 Sub::Views => (
                     "Library view",
-                    vec![
-                        go("Folders", Go::View(Tab::Library)),
-                        go("All books", Go::View(Tab::Books)),
-                        go("Authors", Go::View(Tab::Authors)),
-                        go("Series", Go::View(Tab::Series)),
-                        go("Genres", Go::View(Tab::Genres)),
-                    ],
+                    std::iter::once(go("Folders", Go::View(Tab::Library)))
+                        .chain(
+                            [
+                                Tab::Books,
+                                Tab::Authors,
+                                Tab::Series,
+                                Tab::Genres,
+                                Tab::Status,
+                                Tab::Languages,
+                                Tab::Collections,
+                                Tab::History,
+                            ]
+                            .map(view),
+                        )
+                        .collect(),
                 ),
                 Sub::Help => (
                     "Help",
@@ -213,21 +266,25 @@ impl ZenMenu {
                         item("Exit to the Kindle", Act::Do(DrawerEvent::Exit)),
                     ],
                 ),
+                Sub::More => ("More tools", self.entries("tools", Some("more_tools"), |_| None)),
+                Sub::Folder(_) => return Vec::new(),
             };
             return std::iter::once(item(format!("‹  {title}"), Act::Back).ends()).chain(rows).collect();
         }
         let mut rows = match self.tab {
-            2 => vec![
-                item("Library view", Act::Open(Sub::Views)).more().ends(),
+            FILES => vec![
+                item("Library view", Act::Open(Sub::Views)).more(),
+                go("Formats to show", Go::Formats).more().ends(),
                 go("Rescan the Kindle for books", Go::Rescan),
                 page("Library folders", PageId::LibraryFolders),
                 page("Covers", PageId::Covers),
                 page("Progress bars", PageId::ProgressBars).ends(),
                 item("Send books over Wi-Fi", Act::Do(DrawerEvent::Transfer)),
             ],
-            3 => vec![
+            GEAR => vec![
                 item("Frontlight", Act::Tab(CONTROLS)),
                 Item { check: Some(dark), ..item("Night mode", Act::Do(DrawerEvent::DarkMode(!dark))) }.ends(),
+                go("Wi-Fi networks", Go::Networks).more(),
                 page("Network", PageId::Wifi),
                 page("Screen", PageId::Display).ends(),
                 page("Taps and gestures", PageId::TapZones),
@@ -237,85 +294,104 @@ impl ZenMenu {
                 page("Device", PageId::Advanced),
             ],
             TOOLS => vec![go("Browse and install plugins", Go::Plugins)],
-            SEARCH => vec![
-                page("Settings", PageId::Lookup).ends(),
-                go("File search", Go::Search),
-                go("Find books online", Go::Online).ends(),
-            ],
-            6 => vec![
-                go("History", Go::View(Tab::Books)),
+            MAIN => vec![
+                view(Tab::History),
                 go("Open last document", Go::LastBook).ends(),
-                go("Favorites", Go::Menu("favorites", "Favorites")),
-                go("Collections", Go::Menu("collections", "Collections")),
+                view(Tab::Favorites),
+                view(Tab::Collections),
                 go("Bookmark browser", Go::Highlights).ends(),
                 page("Update", PageId::Updates),
                 item("Help", Act::Open(Sub::Help)).more().ends(),
                 item("Exit", Act::Open(Sub::Exit)).more(),
             ],
-            7 => vec![
-                go("Home", Go::Setup).more(),
-                page("Library", PageId::Library),
-                page("Reader", PageId::Reading),
-                page("Interface", PageId::Interface),
-                item("General", Act::Do(DrawerEvent::Settings)).more(),
-                go("Import, backup and restore", Go::Setup).more(),
-                go("Reading statistics", Go::Stats),
-                page("About", PageId::About),
-            ],
             _ => Vec::new(),
         };
-        if self.tab == TOOLS {
-            for (i, (name, title)) in self.plugins.iter().flatten().enumerate() {
-                // Verso's own do these natively.
-                rows.push(match name.as_str() {
-                    "calibre" => item(title, Act::Do(DrawerEvent::Calibre)).more(),
-                    "statistics" => go(title, Go::Stats).more(),
-                    _ => go(title, Go::Plugin(i)).more(),
-                });
+        // Verso does these itself.
+        let native = |id: &str, title: &str| match id {
+            "calibre" => Some(item(title, Act::Do(DrawerEvent::Calibre)).more()),
+            "statistics" => Some(go(title, Go::Stats).more()),
+            _ => None,
+        };
+        let at = |id: &str| self.menu.iter().position(|e| e.id == id);
+        match self.tab {
+            TOOLS if self.menu.is_empty() => {
+                // KOReader hasn't been asked for its menu yet.
+                for (i, (name, title)) in self.plugins.iter().flatten().enumerate() {
+                    rows.push(native(name, title).unwrap_or_else(|| go(title, Go::Plugin(i)).more()));
+                }
             }
-        }
-        if self.tab == SEARCH {
-            if book.is_some_and(|b| b.searchable) {
-                rows.insert(1, item("Search in this book", Act::Do(DrawerEvent::Search)));
+            TOOLS => rows.extend(self.entries("tools", None, |e| match e.id.as_str() {
+                "more_tools" => Some(item(&e.title, Act::Open(Sub::More)).more()),
+                "cloud_storage" => Some(go(&e.title, Go::Entry(at(&e.id)?)).more()),
+                id => native(id, &e.title),
+            })),
+            SEARCH => {
+                if self.menu.is_empty() {
+                    rows.push(page("Settings", PageId::Lookup));
+                    rows.push(go("File search", Go::Search));
+                    if koreader {
+                        let ids = [
+                            ("dictionary_lookup", "Dictionary lookup"),
+                            ("vocabbuilder", "Vocabulary builder"),
+                            ("wikipedia_lookup", "Wikipedia lookup"),
+                            ("opds", "OPDS catalog"),
+                        ];
+                        rows.extend(ids.map(|(id, title)| go(title, Go::Menu(id, title))));
+                    }
+                } else {
+                    rows = self.entries("search", None, |e| match e.id.as_str() {
+                        "search_settings" => Some(page(&e.title, PageId::Lookup)),
+                        "file_search" => Some(go(&e.title, Go::Search)),
+                        "file_search_results" => None,
+                        id if e.inside.is_empty() => Some(go(&e.title, Go::Entry(at(id)?))),
+                        _ => None,
+                    });
+                }
+                if book.is_some_and(|b| b.searchable) {
+                    rows.insert(1.min(rows.len()), item("Search in this book", Act::Do(DrawerEvent::Search)));
+                }
+                rows.push(go("Find books online", Go::Online));
+                rows.push(page("My catalogs", PageId::Catalogs));
             }
-            if koreader {
-                let ids = [
-                    ("dictionary_lookup", "Dictionary lookup"),
-                    ("dictionary_lookup_history", "Dictionary lookup history"),
-                    ("vocabbuilder", "Vocabulary builder"),
-                    ("wikipedia_lookup", "Wikipedia lookup"),
-                    ("find_book_in_calibre_catalog", "Calibre metadata search"),
-                    ("opds", "OPDS catalog"),
-                ];
-                rows.extend(ids.map(|(id, title)| go(title, Go::Menu(id, title))));
+            FILES => rows.extend(self.entries("filemanager_settings", None, |_| None)),
+            GEAR => rows.extend(self.entries("setting", None, |_| None)),
+            MAIN => {
+                let at = rows.len() - 3;
+                rows.splice(at..at, self.entries("main", None, |_| None));
             }
-            rows.push(page("My catalogs", PageId::Catalogs));
+            _ => {}
         }
-        if self.tab == 7 && koreader {
-            rows.insert(6, go("KOReader", Go::Koreader).more());
-        }
-        if self.tab == 2 && koreader {
+        if self.tab == FILES && koreader {
             rows.push(go("Browse files", Go::Koreader));
-        }
-        if !koreader {
-            rows.retain(|r| !matches!(r.act, Act::Do(DrawerEvent::Zen(Go::Menu(..)))));
         }
         rows
     }
-    /// The launcher's buttons: ZenVerso's screens, then pinned plugins.
-    fn buttons(&self) -> Vec<(Icon, String, DrawerEvent)> {
-        let mut buttons = vec![
-            (Icon::Globe, "Get books".to_owned(), DrawerEvent::Zen(Go::Online)),
-            (Icon::Highlighter, "Highlights".into(), DrawerEvent::Zen(Go::Highlights)),
-            (Icon::Stats, "Stats".into(), DrawerEvent::Zen(Go::Stats)),
-            (Icon::Transfer, "Transfer".into(), DrawerEvent::Transfer),
-            (Icon::Plug, "Plugins".into(), DrawerEvent::Zen(Go::Plugins)),
-        ];
-        let plugin = |(name, title): &(String, String)| {
-            Some((Icon::Pin, title.clone(), DrawerEvent::Zen(Go::Plugin(self.plugin(name)?))))
-        };
-        buttons.extend(self.pinned.iter().filter_map(plugin));
-        buttons
+    /// The Launcher: its buttons (or an open folder's), pinned plugins, then
+    /// the last books read.
+    fn launcher(&self, l10n: L10n) -> Vec<Item> {
+        let button = |icon, item: Item| Item { icon: Some(icon), ..item };
+        let of = |d: Do| button(d.icon(), item(d.label(&self.config, l10n), Act::Do(DrawerEvent::Do(d))));
+        if let Some(Sub::Folder(i)) = self.sub
+            && let Some(Launch::Folder { items, .. }) = self.config.launcher.get(i)
+        {
+            let back = button(Icon::ArrowLeft, item("Back", Act::Back));
+            return std::iter::once(back).chain(items.iter().copied().map(of)).collect();
+        }
+        let mut all: Vec<Item> = self
+            .config
+            .launcher
+            .iter()
+            .enumerate()
+            .map(|(i, launch)| match launch {
+                Launch::Button(d) => of(*d),
+                Launch::Folder { title, .. } => button(Icon::Folder, item(title, Act::Open(Sub::Folder(i)))),
+            })
+            .collect();
+        all.extend(self.pinned.iter().filter_map(|(name, title)| {
+            Some(button(Icon::Pin, go(title, Go::Plugin(self.plugin(name)?))))
+        }));
+        all.extend(self.recent.iter().enumerate().map(|(i, title)| go(title, Go::Recent(i))));
+        all
     }
     fn pages(&self) -> usize {
         self.items.len().div_ceil(ROWS).max(1)
@@ -356,8 +432,18 @@ fn draw_button(cx: &mut DrawCx, r: Rect, icon: Icon, label: &str, on: bool, pres
 
 impl TopDrawer {
     pub fn with_zen(mut self, t: &Theme, store: Store) -> Self {
+        let config = Config::load(&store);
+        let recent = store.home_summary().filter(|_| config.launcher_books).map_or_else(Vec::new, |home| {
+            home.recents(RECENT).iter().map(|e| e.book.metadata.title.clone()).collect()
+        });
+        let locked = crate::zen::lockdown().is_some_and(|l| l.settings);
         let text = TextStyle::new(t.mm(3.75) as f32, Weight::Regular, crate::gfx::Family::Sans);
         self.zen = Some(ZenMenu {
+            menu: menu::load(&store),
+            config,
+            controls: Vec::new(),
+            recent,
+            locked,
             store,
             tab: CONTROLS,
             sub: None,
@@ -377,6 +463,9 @@ impl TopDrawer {
     pub fn plugin(&self, i: usize) -> Option<(String, String)> {
         self.zen.as_ref()?.plugins.as_ref()?.get(i).cloned()
     }
+    pub fn entry(&self, i: usize) -> Option<Entry> {
+        self.zen.as_ref()?.menu.get(i).cloned()
+    }
     /// What a touch changed without an event.
     pub(crate) fn zen_state(&self) -> impl PartialEq + use<> {
         self.zen.as_ref().map(|z| (z.pressed, z.tab, z.page, z.sub, z.warm))
@@ -384,13 +473,22 @@ impl TopDrawer {
 
     /// Puts the open tab in the layout's place.
     pub(super) fn zen_place(&mut self, t: &Theme) {
+        let kinds = self.tile_kinds();
         let Some(zen) = &mut self.zen else { return };
+        zen.controls = zen.config.controls(&zen.store);
+        zen.controls.retain(|d| !matches!(d, Do::Tile(tile) if !kinds.contains(tile)));
+        if crate::zen::lockdown().is_some() && !zen.controls.contains(&Do::Lockdown) {
+            zen.controls.push(Do::Lockdown);
+        }
         let screen = self.screen;
         let tab_h = t.mm(TAB_MM);
         zen.places.clear();
         let n = TABS.len() as i32;
         for i in 0..TABS.len() {
             let (a, b) = (screen.w * i as i32 / n, screen.w * (i as i32 + 1) / n);
+            if zen.locked && i != CONTROLS {
+                continue;
+            }
             zen.places.push((Hit::Tab(i), Rect::new(screen.x + a, screen.y, b - a, tab_h)));
         }
         if matches!(zen.tab, TOOLS | LAUNCHER) {
@@ -418,8 +516,9 @@ impl TopDrawer {
             y += h;
         } else if zen.tab == CONTROLS {
             y = layout.status.bottom() + t.mm(2.0);
-            let (rects, h) = buttons(t, Rect { y, ..area }, self.tiles.len());
-            layout.tiles = rects;
+            let (rects, h) = buttons(t, Rect { y, ..area }, zen.controls.len());
+            layout.tiles = vec![out; self.tiles.len()];
+            zen.places.extend(rects.into_iter().enumerate().map(|(i, r)| (Hit::Control(i), r)));
             y += h;
             let side = zen.warm && self.warmth.is_some();
             let has_warmth = self.warmth.is_some();
@@ -453,11 +552,15 @@ impl TopDrawer {
             }
         } else if zen.tab == LAUNCHER {
             y = area.y + t.mm(4.0);
-            let all = zen.buttons();
-            let (rects, h) = buttons(t, Rect { y, ..area }, all.len());
-            zen.items = all.into_iter().map(|(_, label, event)| item(label, Act::Do(event))).collect();
+            zen.items = zen.launcher(self.l10n);
+            let n = zen.items.iter().filter(|i| i.icon.is_some()).count();
+            let (rects, h) = buttons(t, Rect { y, ..area }, n);
             zen.places.extend(rects.into_iter().enumerate().map(|(i, r)| (Hit::Row(i), r)));
-            y += h;
+            y += h + t.mm(2.0);
+            for i in n..zen.items.len() {
+                zen.places.push((Hit::Row(i), Rect::new(area.x, y, area.w, t.mm(ROW_MM))));
+                y += t.mm(ROW_MM);
+            }
         } else {
             zen.items = zen.list(self.dark, self.book.as_ref());
             zen.page = zen.page.min(zen.pages() - 1);
@@ -504,6 +607,16 @@ impl TopDrawer {
             return Some(None);
         }
         let hit = zen.pressed?;
+        if let (Gesture::LongPress(_), Hit::Control(i)) = (g, hit) {
+            zen.pressed = None;
+            return Some(match zen.controls.get(i)? {
+                Do::Lockdown if crate::zen::lockdown().is_some() => Some(DrawerEvent::Unlock),
+                _ if zen.locked => None,
+                Do::Tile(Tile::Wifi) | Do::Networks => Some(DrawerEvent::Zen(Go::Networks)),
+                Do::Tile(tile) => tile.settings_page().map(DrawerEvent::OpenSettings),
+                _ => Some(DrawerEvent::Zen(Go::Settings)),
+            });
+        }
         if !g.ends_touch() {
             return Some(None);
         }
@@ -515,6 +628,11 @@ impl TopDrawer {
         self.outside = false;
         self.replace = true;
         let event = match hit {
+            Hit::Control(i) => match *zen.controls.get(i)? {
+                Do::Tile(tile) => self.activate(tile),
+                other => Some(DrawerEvent::Do(other)),
+            },
+            Hit::Tab(RING) => Some(DrawerEvent::Zen(Go::Settings)),
             Hit::Tab(HOME) => Some(DrawerEvent::Zen(Go::Home)),
             Hit::Tab(i) => {
                 self.show_tab(i);
@@ -605,22 +723,19 @@ impl TopDrawer {
                 cx.canvas.fill_rounded_rect(r.inset(t.mm(0.8)), t.radius, FILL);
                 cx.hint(r, RefreshMode::Fast);
             }
-            let size = t.mm(if matches!(i, CONTROLS | LAUNCHER | 7) { 6.2 } else { 5.6 });
+            let size = t.mm(if matches!(i, CONTROLS | LAUNCHER | RING) { 6.2 } else { 5.6 });
             cx.icon(icon, r, size, INK);
         }
         match zen.tab {
             CONTROLS if self.rotation_open => self.draw_rotation(cx),
             CONTROLS => self.zen_controls(cx, zen, &place),
-            LAUNCHER => {
-                for (i, (icon, label, _)) in zen.buttons().into_iter().enumerate() {
-                    if let Some(r) = place(Hit::Row(i)) {
-                        draw_button(cx, r, icon, &label, false, zen.pressed == Some(Hit::Row(i)), false);
-                    }
-                }
-            }
             _ => {
                 for (i, row) in zen.items.iter().enumerate() {
                     let Some(r) = place(Hit::Row(i)) else { continue };
+                    if let Some(icon) = row.icon {
+                        draw_button(cx, r, icon, &row.label, false, zen.pressed == Some(Hit::Row(i)), false);
+                        continue;
+                    }
                     if zen.pressed == Some(Hit::Row(i)) {
                         cx.fill(r.inset_xy(0, t.mm(0.4)), FILL);
                         cx.hint(r, RefreshMode::Fast);
@@ -665,19 +780,26 @@ impl TopDrawer {
             cx.icon(Icon::ZenWifi, Rect::new(right - t.mm(6.0), s.y, t.mm(5.0), s.h), t.mm(4.4), INK);
         }
         cx.line(&crate::zen::clock_text(&zen.store), t.body, s, HAlign::Left);
-        for (i, (tile, press)) in self.tiles.iter().enumerate() {
-            let Some(&r) = self.layout.tiles.get(i) else { continue };
-            let (state, _, title, _) = self.tile_view(*tile, cx.l10n);
-            let icon = match tile {
-                Tile::Wifi => Icon::ZenWifi,
-                Tile::Exit => Icon::ZenExit,
-                Tile::Sleep => Icon::ZenSleep,
-                Tile::Restart => Icon::ZenRestart,
-                Tile::Plugins => Icon::Plug,
-                _ => tile.icon(),
+        for (i, control) in zen.controls.iter().enumerate() {
+            let Some(r) = place(Hit::Control(i)) else { continue };
+            let (state, title) = match control {
+                Do::Tile(tile) => {
+                    let (state, _, title, _) = self.tile_view(*tile, cx.l10n);
+                    (state, title.into_owned())
+                }
+                other => {
+                    let on = match other {
+                        Do::Incognito => crate::zen::incognito(),
+                        Do::Lockdown => crate::zen::lockdown().is_some(),
+                        _ => false,
+                    };
+                    let title = if *other == Do::Lockdown && on { "Hold to unlock".into() } else { other.label(&zen.config, cx.l10n) };
+                    (if on { TileState::On } else { TileState::Off }, title)
+                }
             };
             let pending = state == TileState::Pending;
-            draw_button(cx, r, icon, &title, state == TileState::On, press.is_down() && !pending, pending);
+            let pressed = zen.pressed == Some(Hit::Control(i)) && !pending;
+            draw_button(cx, r, control.icon(), &title, state == TileState::On, pressed, pending);
         }
         let warm = zen.warm && self.warmth.is_some();
         let Some(slider) = (if warm { &self.warmth } else { &self.light }) else { return };

@@ -149,6 +149,11 @@ pub fn push_subject(subjects: &mut Vec<String>, raw: &str) {
 /// Reads display metadata for a supported book file, filling an empty title
 /// from the filename stem.
 pub fn read_metadata(path: &std::path::Path) -> anyhow::Result<Metadata> {
+    let mut metadata = file_metadata(path)?;
+    crate::zen::details::correct(path, &mut metadata);
+    Ok(metadata)
+}
+fn file_metadata(path: &std::path::Path) -> anyhow::Result<Metadata> {
     match format::BookFormat::from_path(path) {
         Some(format::BookFormat::Epub) => epub::read(path),
         Some(format::BookFormat::Markdown) => crate::markdown::read(path),
@@ -384,6 +389,8 @@ pub enum PathChange {
     AddEmpty(PathBuf),
     /// A newly added book with its metadata and fingerprint already read.
     Add(Box<Book>),
+    /// The reader corrected this book's details.
+    Details(PathBuf, crate::zen::details::Edit),
 }
 impl PathChange {
     pub fn apply(&self, index: &mut LibraryIndex) {
@@ -391,6 +398,9 @@ impl PathChange {
             Self::Move(from, to) => index.move_path(from, to),
             Self::Remove(path) => index.remove_path(path),
             Self::AddEmpty(path) => index.add_empty_folder(path.clone()),
+            Self::Details(path, edit) => {
+                index.books.iter_mut().filter(|b| b.path == *path).for_each(|b| edit.apply(&mut b.metadata));
+            }
             Self::Add(book) => {
                 index.add_book((**book).clone());
             }
@@ -423,6 +433,9 @@ impl PathChange {
         };
         let is_book = |path: &std::path::Path| format::BookFormat::is_book(path);
         match self {
+            Self::Details(path, edit) => {
+                home.books.iter_mut().filter(|e| e.book.path == *path).for_each(|e| edit.apply(&mut e.book.metadata));
+            }
             Self::Move(from, to) => {
                 for entry in &mut home.books {
                     rewrite_path(&mut entry.book.path, from, to);

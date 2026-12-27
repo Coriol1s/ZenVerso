@@ -317,6 +317,11 @@ impl L10n {
     }
 }
 
+/// Verso's texts under this app's name.
+fn named(src: &str) -> String {
+    if cfg!(test) { src.to_owned() } else { src.replace("Verso", "ZenVerso") }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -587,7 +592,3 @@ mod tests {
     }
 }
 
-/// Verso's texts under this app's name.
-fn named(src: &str) -> String {
-    if cfg!(test) { src.to_owned() } else { src.replace("Verso", "ZenVerso") }
-}

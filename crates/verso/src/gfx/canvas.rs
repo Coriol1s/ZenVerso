@@ -258,6 +258,14 @@ impl Canvas {
     }
 
     /// Replaces the whole canvas with a cached grayscale page.
+    /// Puts every level of what is drawn so far through `map`, each colour
+    /// channel on its own.
+    pub fn map_levels(&mut self, map: &[u8; 256]) {
+        match &mut self.pixels {
+            Pixels::Gray(p) => p.iter_mut().for_each(|v| *v = map[usize::from(*v)]),
+            Pixels::Rgba(p) => p.as_chunks_mut::<4>().0.iter_mut().for_each(|c| c[..3].iter_mut().for_each(|v| *v = map[usize::from(*v)])),
+        }
+    }
     pub fn set_gray(&mut self, pixels: &[u8]) {
         match &mut self.pixels {
             Pixels::Gray(p) => p.copy_from_slice(pixels),

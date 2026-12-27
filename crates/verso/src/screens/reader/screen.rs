@@ -136,7 +136,7 @@ impl Screen for Reader {
         }
         // These views paint the whole canvas. Keep the pill hit areas and
         // shared notices up to date even when the page is hidden.
-        if !matches!(self.overlay, Overlay::Contents(_) | Overlay::Search(_) | Overlay::Highlights(_)) {
+        if !matches!(self.overlay, Overlay::Contents(_) | Overlay::Pages(_) | Overlay::Search(_) | Overlay::Highlights(_)) {
             self.draw_page(cx);
         }
         self.back_rect = Rect::default();
@@ -206,6 +206,7 @@ impl Screen for Reader {
             Overlay::Layout(_) => {}
             Overlay::Fonts(fonts) => fonts.draw(cx),
             Overlay::Contents(contents) => contents.draw(cx),
+            Overlay::Pages(view) => view.draw(cx, self.target),
             Overlay::Lookup(lookup) => lookup.draw(cx),
             Overlay::SelectionActions(actions) => actions.draw(cx),
             Overlay::Search(view) => {
@@ -265,6 +266,7 @@ impl Screen for Reader {
                 false
             }
             Overlay::Contents(contents) => contents.on_key(key),
+            Overlay::Pages(view) => view.on_key(key),
             Overlay::Fonts(fonts) => fonts.on_key(key),
             Overlay::Search(view) => view.on_key(key, &mut self.search),
             Overlay::Highlights(view) => view.on_key(key),
@@ -273,6 +275,7 @@ impl Screen for Reader {
             _ => false,
         };
         if paged {
+            self.ask_pages();
             cx.redraw();
         }
         Action::None

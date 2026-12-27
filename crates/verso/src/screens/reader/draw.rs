@@ -56,6 +56,9 @@ impl Reader {
             let line = if cx.canvas.mode() == crate::gfx::ColorMode::Color32 { line * 3 / 2 } else { line };
             crate::document::thread::Paint::draw(&page.painted, cx.canvas, line);
         }
+        if matching_page && let Some(tone) = crate::zen::tone(self.dark) {
+            cx.canvas.map_levels(&tones(tone, self.dark));
+        }
         if matching_page && let Some((_, rects)) = &self.highlight {
             for rect in rects {
                 cx.canvas.invert_rect(*rect);
@@ -90,6 +93,17 @@ impl Reader {
             bar.draw(cx, &self.search);
         }
     }
+}
+
+/// Where a reader theme puts each gray of the page. The canvas is turned over
+/// for dark mode, so night's tones go in turned over too.
+fn tones(tone: crate::zen::Tone, dark: bool) -> [u8; 256] {
+    let level = |percent: u8| {
+        let v = i32::from(percent) * 255 / 100;
+        if dark { 255 - v } else { v }
+    };
+    let (ink, paper) = (level(tone.ink), level(tone.paper));
+    std::array::from_fn(|v| if v == 255 && paper == 255 { 255 } else { (ink + (paper - ink) * v as i32 / 255) as u8 })
 }
 
 /// Whether `next` draws exactly as `shown` does, highlights included.

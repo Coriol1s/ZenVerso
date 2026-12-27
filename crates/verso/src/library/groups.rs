@@ -51,10 +51,24 @@ pub enum Browse {
     Series,
     Genres,
     Status,
+    Languages,
+    /// The reader's own collections, Favorites first.
+    Collections,
+    /// Books opened, the last one first.
+    History,
 }
 impl Browse {
-    pub const ALL: [Browse; 6] =
-        [Browse::Folders, Browse::Books, Browse::Authors, Browse::Series, Browse::Genres, Browse::Status];
+    pub const ALL: [Browse; 9] = [
+        Browse::Folders,
+        Browse::Books,
+        Browse::Authors,
+        Browse::Series,
+        Browse::Genres,
+        Browse::Status,
+        Browse::Languages,
+        Browse::Collections,
+        Browse::History,
+    ];
     /// Its part of a place (`collections::group_place`), which
     /// `library-navigation.json` saves: never change one. Screens show
     /// `format::browse_label`.
@@ -66,6 +80,9 @@ impl Browse {
             Browse::Series => "Series",
             Browse::Genres => "Genres",
             Browse::Status => "Status",
+            Browse::Languages => "Languages",
+            Browse::Collections => "Collections",
+            Browse::History => "History",
         }
     }
 }
@@ -105,6 +122,8 @@ pub struct Groups {
     pub genres: Vec<Group>,
     /// Filled only by the screen, from reading states.
     pub status: Vec<Group>,
+    /// Languages or Collections, filled only by the screen.
+    pub own: Vec<Group>,
 }
 
 /// Where a book stands, for the Status view.
@@ -203,15 +222,34 @@ struct Series {
     place: (bool, Position, Natural),
 }
 
+/// A language code's English name; the code itself for a rare one.
+fn language_name(code: &str) -> String {
+    const NAMES: [(&str, &str); 38] = [
+        ("en", "English"), ("eng", "English"), ("hi", "Hindi"), ("hin", "Hindi"), ("mr", "Marathi"), ("bn", "Bengali"),
+        ("gu", "Gujarati"), ("ta", "Tamil"), ("te", "Telugu"), ("kn", "Kannada"), ("ml", "Malayalam"), ("pa", "Punjabi"),
+        ("ur", "Urdu"), ("sa", "Sanskrit"), ("es", "Spanish"), ("fr", "French"), ("fra", "French"), ("de", "German"),
+        ("deu", "German"), ("it", "Italian"), ("pt", "Portuguese"), ("nl", "Dutch"), ("ru", "Russian"), ("uk", "Ukrainian"),
+        ("pl", "Polish"), ("cs", "Czech"), ("sv", "Swedish"), ("da", "Danish"), ("no", "Norwegian"), ("fi", "Finnish"),
+        ("el", "Greek"), ("la", "Latin"), ("tr", "Turkish"), ("ar", "Arabic"), ("he", "Hebrew"), ("zh", "Chinese"),
+        ("ja", "Japanese"), ("ko", "Korean"),
+    ];
+    match NAMES.iter().find(|(c, _)| *c == code) {
+        Some((_, name)) => (*name).to_owned(),
+        None if code.is_empty() || code == "und" => "Unknown language".into(),
+        None => code.to_uppercase(),
+    }
+}
+
 impl Groups {
     /// The groups `browse` lists; none for Folders and All books.
     pub fn view(&self, browse: Browse) -> &[Group] {
         match browse {
-            Browse::Folders | Browse::Books => &[],
+            Browse::Folders | Browse::Books | Browse::History => &[],
             Browse::Authors => &self.authors,
             Browse::Series => &self.series,
             Browse::Genres => &self.genres,
             Browse::Status => &self.status,
+            Browse::Languages | Browse::Collections => &self.own,
         }
     }
     /// The group `key` of `browse`, or its series sub-folder `series`.
@@ -242,6 +280,38 @@ impl Groups {
                 series: Vec::new(),
             })
             .collect()
+    }
+    /// The books of `members` by language, the largest language first.
+    pub fn languages(index: &LibraryIndex, members: &[usize]) -> Vec<Group> {
+        let mut by: std::collections::BTreeMap<String, Vec<usize>> = Default::default();
+        for &i in members {
+            let tag = index.books[i].metadata.language.trim().to_lowercase();
+            let code = tag.split(['-', '_']).next().unwrap_or_default().to_owned();
+            by.entry(code).or_default().push(i);
+        }
+        let mut groups: Vec<Group> = by
+            .into_iter()
+            .map(|(key, books)| {
+                let name = language_name(&key);
+                Group { order: Natural::new(&name), sort: name.clone(), name, key, books, series: Vec::new() }
+            })
+            .collect();
+        groups.sort_by_key(|g| (g.key.is_empty(), std::cmp::Reverse(g.books.len())));
+        groups
+    }
+    /// The reader's collections, with the books of each still in the library.
+    pub fn shelves(index: &LibraryIndex, members: &[usize], shelves: &crate::zen::collections::Shelves) -> Vec<Group> {
+        let at: HashMap<&std::path::Path, usize> =
+            members.iter().map(|&i| (index.books[i].path.as_path(), i)).collect();
+        let group = |c: &crate::zen::collections::Collection| Group {
+            key: c.name.clone(),
+            name: c.name.clone(),
+            sort: c.name.clone(),
+            order: Natural::new(&c.name),
+            books: c.books.iter().filter_map(|b| at.get(b.as_path()).copied()).collect(),
+            series: Vec::new(),
+        };
+        shelves.0.iter().map(group).collect()
     }
     pub fn build(index: &LibraryIndex, collections: &Collections) -> Self {
         let members = members(collections);
@@ -404,7 +474,7 @@ impl Groups {
             .collect();
         sort_groups(&mut genre_groups);
 
-        Self { authors, series: series_groups, genres: genre_groups, status: Vec::new() }
+        Self { authors, series: series_groups, genres: genre_groups, status: Vec::new(), own: Vec::new() }
     }
 }
 

@@ -38,6 +38,7 @@ mod zen;
 
 use layout::{row_parts_auto, slider_parts};
 pub use tiles::shown_tiles;
+pub(crate) use zen::RECENT;
 pub use zen::Go;
 
 use crate::lock::MutexExt;
@@ -175,6 +176,10 @@ pub enum DrawerEvent {
     Calibre,
     Plugins,
     Restart,
+    /// A button of Controls or the Launcher that isn't a tile.
+    Do(crate::zen::Do),
+    /// Lockdown's button was held.
+    Unlock,
     /// An entry of the ZenOS menu.
     Zen(Go),
     /// Open Settings.

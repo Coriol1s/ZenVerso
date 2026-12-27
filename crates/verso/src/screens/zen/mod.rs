@@ -1,10 +1,13 @@
 //! ZenVerso's own screens: plugins and the panel they run in, the launcher,
 //! highlights across books, online book search, and layout and setup.
+pub mod details;
 pub mod highlights;
 pub mod launcher;
+pub mod networks;
 pub mod online;
 pub mod panel;
 pub mod plugins;
+pub mod settings;
 pub mod setup;
 
 use crate::geom::Rect;
@@ -111,5 +114,6 @@ impl<T: Send + 'static> Job<T> {
 pub(super) fn failed(e: &anyhow::Error) -> String {
     log::warn!("{e:#}");
     let text = format!("{e:#}");
-    text.chars().take(160).collect()
+    let mut text = text.chars().take(160);
+    text.next().map(|c| c.to_uppercase().chain(text).collect()).unwrap_or_default()
 }

@@ -6,7 +6,7 @@
 --
 -- To the app:   "U x y w h mode" repaint, "R" ready, "G xpointer" / "N page"
 --               the book's place, "B path" a book picked in a list, "X"
---               finished.
+--               finished, "W" a plugin needs Wi-Fi.
 -- From the app: "D x y", "M x y", "E x y" touch down/move/end, "Q" quit.
 local env = os.getenv
 local W, H, DPI = tonumber(env("ZEN_W")), tonumber(env("ZEN_H")), tonumber(env("ZEN_DPI"))
@@ -114,7 +114,7 @@ package.preload["device"] = function()
         model = "ZenVerso", isKindle = env("ZEN_KINDLE") == "1" and yes or no,
         isTouchDevice = yes, hasMultitouch = no, hasKeys = no, hasKeyboard = no, hasDPad = no,
         hasEinkScreen = yes, hasColorScreen = COLOR and yes or no, hasFrontlight = no,
-        hasWifiToggle = no, hasWifiManager = no, canSuspend = no, canStandby = no, hasOTAUpdates = no,
+        hasWifiToggle = yes, hasWifiManager = no, canSuspend = no, canStandby = no, hasOTAUpdates = no,
         canRestart = no, canReboot = no, canPowerOff = no, hasExitOptions = no,
         needsScreenRefreshAfterResume = no, home_dir = env("ZEN_HOME") or "/mnt/us",
     }
@@ -133,9 +133,30 @@ package.preload["device"] = function()
         end
     end
     function Dev:setDateTime() return false end
-    -- The app keeps Wi-Fi up while this panel is open.
+    -- The app owns Wi-Fi: it is asked to turn it on, and plugins wait until a
+    -- name resolves, so none starts its download on a dead connection.
     function Dev:initNetworkManager(NetworkMgr)
-        NetworkMgr.isWifiOn, NetworkMgr.isConnected = yes, yes
+        function NetworkMgr:isConnected() return self:hasDefaultRoute() == true end
+        NetworkMgr.isWifiOn = NetworkMgr.isConnected
+        function NetworkMgr:turnOnWifi(done) -- luacheck: ignore
+            send("W")
+            if done then done() end
+            return true
+        end
+        function NetworkMgr:turnOffWifi(done) if done then done() end end -- luacheck: ignore
+        local settings = G_reader_settings -- luacheck: ignore
+        -- Asked for by tapping the plugin: no second question.
+        if settings:hasNot("wifi_enable_action") then settings:saveSetting("wifi_enable_action", "turn_on") end
+        settings:saveSetting("wifi_disable_action", "leave_on")
+        -- Connected a moment before names resolve: give it that moment.
+        local online = NetworkMgr.canResolveHostnames
+        function NetworkMgr:canResolveHostnames()
+            for try = 1, 6 do
+                if online(self) then return true end
+                if try == 6 or not self:isConnected() then return false end
+                require("ffi/util").usleep(500000)
+            end
+        end
     end
     Dev:init()
     return Dev
@@ -152,6 +173,43 @@ local function showMenu(items)
     menu.close_callback = function() UIManager:close(box) end
     box[1] = menu
     UIManager:show(box)
+end
+
+-- Where KOReader's menu puts everything, after the reader's own order file:
+-- a line per entry with tab, menu inside it, id, title and plugin.
+local function writeLayout(ui)
+    if not ui.menu then return end
+    local owner = {}
+    for _, widget in ipairs(ui.menu.registered_widgets or {}) do
+        local items = {}
+        local folder = type(widget.path) == "string" and widget.path:match("([^/]+)%.koplugin/?$")
+        if folder and pcall(widget.addToMainMenu, widget, items) then
+            for id in pairs(items) do owner[id] = folder end
+        end
+    end
+    ui.menu:setUpdateItemTable()
+    local lines = {}
+    local function add(tab, inside, item)
+        local text = item.text_func and item.text_func() or item.text
+        if not (item.id and type(text) == "string") then return end
+        text = text:gsub("^" .. require("ui/menusorter").orphaned_prefix, "")
+        local line = { tab, inside, item.id, text, owner[item.id] or "" }
+        for i, part in ipairs(line) do line[i] = tostring(part):gsub("[\t\n]", " ") end
+        lines[#lines + 1] = table.concat(line, "\t")
+        if not owner[item.id] and type(item.sub_item_table) == "table" then
+            for _, sub in ipairs(item.sub_item_table) do pcall(add, tab, inside == "" and item.id or inside, sub) end
+        end
+    end
+    for _, tab in ipairs(ui.menu.tab_item_table or {}) do
+        for _, item in ipairs(tab) do pcall(add, tab.id or "", "", item) end
+    end
+    local path = env("KO_HOME") .. "/menu.tsv"
+    local file = io.open(path .. ".new", "w")
+    if file then
+        file:write(table.concat(lines, "\n"), "\n")
+        file:close()
+        os.rename(path .. ".new", path)
+    end
 end
 
 -- One entry of KOReader's own menu, opened as a tap on it would.
@@ -182,7 +240,11 @@ local function pluginMenu(ui)
     if not ok then require("logger").warn("plugin menu:", err) return false end
     for _, entry in pairs(entries) do items[#items + 1] = entry end
     if #items == 0 then return false end
-    -- A single entry with its own list opens as that list.
+    -- A single entry opens as a tap on it would.
+    if #items == 1 and items[1].callback and not (items[1].sub_item_table or items[1].sub_item_table_func) then
+        require("ui/uimanager"):nextTick(items[1].callback)
+        return true
+    end
     if #items == 1 and (items[1].sub_item_table or items[1].sub_item_table_func) then
         local sub = items[1].sub_item_table or items[1].sub_item_table_func()
         items = { icon = "appbar.tools" }
@@ -223,6 +285,11 @@ package.preload["zen_bridge"] = function()
                     send("B " .. require("ffi/util").realpath(file))
                     leave()
                 end
+            end
+            if env("ZEN_LAYOUT") then
+                local ok, err = pcall(writeLayout, ui)
+                if not ok then require("logger").warn("menu layout:", err) end
+                return leave()
             end
             if MENU and ui then
                 local ok, shown = pcall(menuEntry, ui)

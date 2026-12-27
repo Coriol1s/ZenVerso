@@ -154,7 +154,7 @@ impl Plugins {
 /// Opens `plugin`'s menu, over the open book if there is one.
 pub fn open(t: &Theme, screen: Rect, store: &Store, waker: Waker, plugin: &str, title: &str) -> Action {
     let request =
-        host::Request { title: title.to_owned(), book: host::open_book(), plugin: Some(plugin.to_owned()), menu: None };
+        host::Request { title: title.to_owned(), book: host::open_book(), plugin: Some(plugin.to_owned()), ..host::Request::default() };
     Action::Push(Box::new(Panel::new(t, screen, store, waker, &request)))
 }
 

@@ -164,6 +164,7 @@ impl SearchCache {
     /// `query` is folded once per edit, rather than once per candidate.
     pub fn matches(&self, book: &Book, query: &str, scope: &Scope) -> bool {
         book.available
+            && !crate::zen::is_hidden(&book.path)
             && self.entries.get(&book.path).is_some_and(|entry| {
                 (match scope {
                     Scope::All => true,

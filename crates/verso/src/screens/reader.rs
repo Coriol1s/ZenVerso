@@ -19,6 +19,7 @@ mod lookup;
 mod marks;
 mod menu_sync;
 mod offer;
+mod pages;
 mod paging;
 mod reading_mark;
 mod replies;
@@ -436,6 +437,8 @@ enum Overlay {
     Layout(Box<LayoutView>),
     Fonts(Box<FontList>),
     Contents(Box<Contents>),
+    /// Small pictures of the pages, to go to one.
+    Pages(Box<pages::PagesView>),
     Lookup(Box<Lookup>),
     SelectionActions(Box<SelectionActions>),
     Search(Box<SearchView>),
