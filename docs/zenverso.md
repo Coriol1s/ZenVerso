@@ -26,8 +26,7 @@ Paths below start at `crates/verso/src/` unless they begin with `dist/`, `script
 
 | File | What it does |
 | --- | --- |
-| `mod.rs` | `Config` = `zen.json`, and its types: `Tab`, `Widget`, `Do` (what a button does), `Launch` (Launcher item or folder), `Custom`/`Target` (shortcuts), `Preset`, `Schedule`, `Lockdown`, `Source` (where a Home strip's books come from), `Goals`, `Theme` and
-`Tone` (reader themes). `LIVE` is a copy that code without a `Store` reads: `is_hidden(path)`, `incognito()`, `lockdown()`, `tone(dark)` |
+| `mod.rs` | `Config` = `zen.json`, and its types: `Tab`, `Widget`, `Do` (what a button does), `Launch` (Launcher item or folder), `Custom`/`Target` (shortcuts), `Preset`, `Schedule`, `Lockdown`, `Source` (where a Home strip's books come from), `Goals`, `Theme` and `Tone` (reader themes). `LIVE` is a copy that code without a `Store` reads: `is_hidden(path)`, `incognito()`, `lockdown()`, `tone(dark)` |
 | `host.rs` | Starts KOReader for a `Request` (a plugin, a menu entry, a book, or only its menu layout), moves pixels, touches and the book's place |
 | `menu.rs` | `menu.tsv`: which tab KOReader puts each plugin in. `learn` asks KOReader for it in the background when plugins or `filemanager_menu_order.lua` changed |
 | `plugins.rs` | Installed plugins, the GitHub catalogue, install, update, remove |
