@@ -35,12 +35,25 @@ Download **[zenverso.zip](https://github.com/Coriol1s/ZenVerso/releases/latest/d
 
 ### With files (USB)
 
+> [!CAUTION]
+> **Never choose "Replace" for the `documents` or `extensions` folder.** On an iPad, iPhone
+> or Mac, *Replace* deletes everything already in that folder, including your books. Copy the
+> three items below one at a time instead, and back up `documents` first.
+
 1. Close KOReader or Verso, so that the Kindle shows its own home screen.
-2. Connect the Kindle to a computer. It appears as a drive.
-3. Unpack `zenverso.zip` into the **top** of that drive, beside the `documents` folder. Let
-   it merge folders.
-4. Eject the Kindle and unplug it.
-5. Tap **ZenVerso** in your Kindle library (or KUAL → ZenVerso → Start ZenVerso).
+2. Connect the Kindle by USB. It appears as a drive. Copy its `documents` folder to your
+   computer or iPad as a backup.
+3. Unpack `zenverso.zip` on your computer or iPad, **not** on the Kindle.
+4. Copy these three items, opening the Kindle's own folder first each time:
+
+   | From the unpacked zip | Into, on the Kindle |
+   | --- | --- |
+   | the folder `zenverso` | the top of the drive |
+   | the file `ZenVerso.sh` (inside `documents`) | the existing `documents` folder |
+   | the folder `zenverso` (inside `extensions`) | the existing `extensions` folder |
+
+5. Eject the Kindle and unplug it.
+6. Tap **ZenVerso** in your Kindle library (or KUAL → ZenVerso → Start ZenVerso).
 
 ### Over SSH
 
@@ -139,7 +152,8 @@ that off on the same page.
 - Releases are not separately signed: they are trusted because they come from this
   repository over HTTPS. Protect the GitHub account with two-factor sign-in.
 
-**By hand:** install `zenverso.zip` again over the old one. Settings are kept.
+**By hand:** use the [SSH command](#over-ssh) again; it merges and keeps your settings. With
+files, never replace the `zenverso` folder: it holds your settings in `zenverso/data`.
 
 **To publish an update** (repository owner): change `version` in `Cargo.toml`, write
 `dist/release-notes/<version>.txt`, and push to `master`. GitHub Actions builds the version
