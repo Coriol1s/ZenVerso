@@ -1,0 +1,7 @@
+Fixes Kindle Virtual Library saving, KFX-to-EPUB conversion, and ensures save errors can never trap you in a book or app.
+
+## Fixed
+- Kindle Virtual Library: switched book state IDs from `cc:` to FAT32-safe `cc-` (with automatic migration of legacy `cc:` Home cards) so saving reading progress no longer fails with `Invalid argument (os error 22)` on Kindle storage.
+- Kindle Virtual Library: fixed the temporary conversion filename to end in `.epub` so `kindle-helper` writes its `.positions.json` beside the book instead of overwriting the converted EPUB with raw JSON.
+- Book validation: verify that cached and prepared book files are real books (valid ZIP/EPUB, PDF, CBZ, MOBI) before opening; if a cached copy is invalid (including any bad copy left by v1.1.1), show an error and delete the bad copy automatically.
+- Never get trapped on save errors: if saving your place ever fails when closing a book or exiting ZenVerso, show *Try again* and *Leave anyway* so you can retry or leave cleanly.

@@ -178,6 +178,20 @@ impl Reader {
         let saved = self.save_all_and_dictionary(false);
         self.sync_closed();
         saved?;
+        self.finish_close();
+        Ok(())
+    }
+    /// Closes the book even if saving fails, after a best-effort flush.
+    pub fn force_close(&mut self) {
+        self.stop_pending();
+        self.annotations.stop_loading();
+        if let Err(e) = self.save_all_and_dictionary(false) {
+            log::warn!("force close: ignoring save failure: {e:#}");
+        }
+        self.sync_closed();
+        self.finish_close();
+    }
+    fn finish_close(&mut self) {
         // The page buffers go before the book thread trims the heap on Close.
         self.shown = None;
         // Never presented, so never sent; a reopen derives it again.
@@ -187,6 +201,5 @@ impl Reader {
         if !cfg!(test) {
             crate::zen::xray::set_reading_position(None);
         }
-        Ok(())
     }
 }

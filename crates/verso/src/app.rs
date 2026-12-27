@@ -17,7 +17,7 @@ use crate::platform::{
     Battery, DarkRefresh, DeviceInfo, Frontlight, KeyAction, KeyFrom, LightRange, Orientation, RefreshMode,
     SleepRefusal, StartupLight, TextInput, TurnDirection, Update,
 };
-use crate::screens::prompts::{ExitChoice, ExitPrompt};
+use crate::screens::prompts::{ExitChoice, ExitPrompt, SaveFailedChoice, SaveFailedPrompt};
 use crate::screens::top_drawer::{DrawerWorker, TopDrawer};
 use crate::screens::untested::UntestedSheet;
 use crate::screens::update::{RollbackSheet, WhatsNewSheet};
@@ -109,6 +109,10 @@ pub struct App {
     asleep: bool,
     exit: bool,
     exit_prompt: Option<ExitPrompt>,
+    /// Shown when saving fails on exit: offers *Try again* and *Leave anyway*.
+    save_error_prompt: Option<SaveFailedPrompt>,
+    /// Set by *Leave anyway*: `on_quit` logs save failures instead of blocking exit.
+    force_exit: bool,
     /// The exit code a screen asked for (`Action::ExitWith`).
     exit_code: Option<i32>,
     /// Startup notices, one at a time, over any screen.
@@ -226,6 +230,8 @@ impl App {
             asleep: false,
             exit: false,
             exit_prompt: None,
+            save_error_prompt: None,
+            force_exit: false,
             exit_code: None,
             notices: Default::default(),
             stop_ssh_on_exit: false,
@@ -399,7 +405,8 @@ impl App {
             // Switched back before the rebuild, or saved again unchanged.
             self.language_request = false;
         }
-        let language_waits = self.language_request && (self.exit_prompt.is_some() || !self.notices.is_empty());
+        let language_waits = self.language_request
+            && (self.exit_prompt.is_some() || self.save_error_prompt.is_some() || !self.notices.is_empty());
         if self.relayout_blocked || language_waits || (self.ui_font_request.is_none() && !self.language_request) {
             return None;
         }
@@ -436,6 +443,7 @@ impl App {
     fn can_auto_turn(&self) -> bool {
         !self.touch_down
             && self.exit_prompt.is_none()
+            && self.save_error_prompt.is_none()
             && self.notices.is_empty()
             && self.stack.iter().all(|s| s.can_auto_turn())
     }
@@ -595,7 +603,9 @@ impl App {
 
     /// What the last frame showed on top, for the log.
     pub fn screen_name(&self) -> &'static str {
-        if self.exit_prompt.is_some() {
+        if self.save_error_prompt.is_some() {
+            "SaveFailedPrompt"
+        } else if self.exit_prompt.is_some() {
             "ExitPrompt"
         } else if let Some(prompt) = &self.usb_prompt {
             prompt.name()
@@ -663,7 +673,7 @@ impl App {
     /// `asked`: the reader already chose to exit (the USB prompt), so only a
     /// running SSH server is asked about.
     fn ask_exit(&mut self, asked: bool) {
-        if self.exit_prompt.is_some() {
+        if self.exit_prompt.is_some() || self.save_error_prompt.is_some() {
             return;
         }
         let services = self.services.as_ref();
@@ -714,6 +724,7 @@ impl App {
             || !self.notices.is_empty()
             || self.usb_prompt.is_some()
             || self.exit_prompt.is_some()
+            || self.save_error_prompt.is_some()
             || self.toast.is_some();
         // Nothing draws over a kept canvas, so diffing it would find nothing:
         // only forced refreshes (a pressed cover's cleanup) go out.
@@ -774,11 +785,18 @@ impl App {
             if let Some(prompt) = &self.exit_prompt {
                 prompt.draw(&mut cx);
             }
+            if let Some(prompt) = &self.save_error_prompt {
+                prompt.draw(&mut cx);
+            }
             // Before the toast layer, so this frame's toast isn't in the shot.
             // A kept canvas under an overlay can still hold an earlier toast.
             shot = screenshot.then(|| screenshot::Shot::of(cx.canvas));
-            if let Some(toast) = &self.toast {
+            if self.save_error_prompt.is_none()
+                && let Some(toast) = &self.toast
+            {
                 self.toast_rect = toast.draw(&mut cx);
+            } else {
+                self.toast_rect = Rect::default();
             }
         }
         if let Some(shot) = shot {
@@ -885,6 +903,24 @@ impl App {
             // the release itself changes no pixels.
             self.needs_redraw |= !self.fast_debt.is_empty();
         }
+        if let Some(mut prompt) = self.save_error_prompt.take() {
+            let choice = prompt.on_gesture(&g);
+            self.needs_redraw = true;
+            match choice {
+                Some(SaveFailedChoice::Cancel) => {
+                    self.toast = None;
+                }
+                Some(SaveFailedChoice::TryAgain) => {
+                    self.exit = true;
+                }
+                Some(SaveFailedChoice::LeaveAnyway) => {
+                    self.force_exit = true;
+                    self.exit = true;
+                }
+                None => self.save_error_prompt = Some(prompt),
+            }
+            return;
+        }
         if let Some(mut prompt) = self.exit_prompt.take() {
             let choice = prompt.on_gesture(&g);
             self.needs_redraw = true;
@@ -949,6 +985,7 @@ impl App {
     /// decides what it means.
     pub fn on_key(&mut self, key: KeyAction, from: KeyFrom) {
         if self.asleep
+            || self.save_error_prompt.is_some()
             || self.exit_prompt.is_some()
             || self.usb_prompt.is_some()
             || self.drawer.is_some()
@@ -975,6 +1012,14 @@ impl App {
     pub fn on_text_input(&mut self, input: &TextInput) -> bool {
         if self.asleep {
             return false;
+        }
+        if self.save_error_prompt.is_some() {
+            if matches!(input, TextInput::Dismiss) {
+                self.save_error_prompt = None;
+                self.toast = None;
+                self.needs_redraw = true;
+            }
+            return true;
         }
         if self.exit_prompt.is_some() {
             if matches!(input, TextInput::Dismiss) {
@@ -1110,6 +1155,7 @@ impl App {
 
     pub fn after_present(&mut self) {
         let covered = self.drawer.is_some()
+            || self.save_error_prompt.is_some()
             || self.exit_prompt.is_some()
             || self.usb_prompt.is_some()
             || !self.notices.is_empty();
@@ -1118,12 +1164,31 @@ impl App {
             s.after_present();
         }
     }
-    /// Refuse a normal exit if durable saves failed, so the error remains
-    /// visible and the reader can retry rather than silently losing its place.
+    /// Refuse a normal exit if durable saves failed, offering *Try again* and
+    /// *Leave anyway* so the reader can retry or still leave the app.
     pub fn on_quit(&mut self) -> bool {
+        if std::mem::take(&mut self.force_exit) {
+            self.save_error_prompt = None;
+            for s in &mut self.stack {
+                if let Err(e) = s.on_quit() {
+                    log::warn!("force exit: ignoring save failure: {e:#}");
+                }
+            }
+            if std::mem::take(&mut self.stop_ssh_on_exit)
+                && let Err(e) = crate::platform::ssh::stop()
+            {
+                log::warn!("force exit: ignoring SSH stop failure: {e:#}");
+            }
+            return true;
+        }
         if let Some(e) = self.stack.iter_mut().find_map(|s| s.on_quit().err()) {
             log::error!("exit: {e:#}");
-            self.refuse_exit(e.to_string());
+            let msg = e.to_string();
+            self.refuse_exit(msg.clone());
+            if self.exit_prompt.is_none() {
+                self.save_error_prompt =
+                    Some(SaveFailedPrompt::for_exit(&self.theme, self.canvas.bounds(), &msg, self.l10n));
+            }
             return false;
         }
         // Save first: a failed save must keep both the app and SSH available.
@@ -1134,6 +1199,7 @@ impl App {
             self.refuse_exit(self.l10n.t("exit-stop-ssh-failed").into_owned());
             return false;
         }
+        self.save_error_prompt = None;
         true
     }
 
@@ -1153,6 +1219,7 @@ impl App {
     fn refuse_exit(&mut self, message: String) {
         self.toast = Some(Toast::new(message, None, Instant::now()));
         self.exit = false;
+        self.force_exit = false;
         // A launcher code left behind would turn a later plain exit into it.
         self.exit_code = None;
         self.stop_ssh_on_exit = false;

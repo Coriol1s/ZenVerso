@@ -455,6 +455,12 @@ enum Overlay {
     Install(Box<ModuleSheet>),
     /// Spoiler-free X-Ray character/term popup.
     XRay(Box<crate::screens::zen::xray::XRayPopup>),
+    /// Closing the book failed to save: offers Try again and Leave anyway.
+    SaveFailed(Box<SaveFailedOverlay>),
+}
+pub(super) struct SaveFailedOverlay {
+    pub(super) prompt: crate::screens::prompts::SaveFailedPrompt,
+    pub(super) leave: Leave,
 }
 impl Reader {
     /// The page shown, as a saved position.

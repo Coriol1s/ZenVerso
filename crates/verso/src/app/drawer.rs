@@ -105,6 +105,7 @@ impl App {
         if self.drawer.is_some()
             || self.asleep
             || self.exit_prompt.is_some()
+            || self.save_error_prompt.is_some()
             || self.usb_prompt.is_some()
             || !self.notices.is_empty()
         {

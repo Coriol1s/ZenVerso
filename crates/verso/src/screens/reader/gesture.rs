@@ -443,15 +443,7 @@ impl Reader {
                     cx.redraw();
                 }
                 match event {
-                    Some(MenuEvent::Books) => {
-                        return match self.close() {
-                            Ok(()) => Action::Pop,
-                            Err(e) => {
-                                cx.toast(e.to_string(), None);
-                                Action::None
-                            }
-                        };
-                    }
+                    Some(MenuEvent::Books) => return self.leave_book(Leave::Back, cx),
                     Some(MenuEvent::Close) => self.overlay = Overlay::None,
                     Some(MenuEvent::Pages) => self.open_pages(cx),
                     Some(MenuEvent::Contents) => self.open_contents(cx.theme),
@@ -685,6 +677,31 @@ impl Reader {
                     Some(EndEvent::Next) => {
                         let leave = self.next_book.clone().map_or(Leave::Home, |b| Leave::Next(Box::new(b)));
                         return self.leave_book(leave, cx);
+                    }
+                    None => {}
+                }
+            }
+            Overlay::SaveFailed(ov) => {
+                let before = ov.prompt.visual_state();
+                let choice = ov.prompt.on_gesture(&g);
+                if choice.is_some() || ov.prompt.visual_state() != before {
+                    cx.redraw();
+                }
+                match choice {
+                    Some(crate::screens::prompts::SaveFailedChoice::TryAgain) => {
+                        let leave = std::mem::take(&mut ov.leave);
+                        self.overlay = Overlay::None;
+                        return self.leave_book(leave, cx);
+                    }
+                    Some(crate::screens::prompts::SaveFailedChoice::LeaveAnyway) => {
+                        let leave = std::mem::take(&mut ov.leave);
+                        self.overlay = Overlay::None;
+                        self.force_close();
+                        self.leave = leave;
+                        return Action::Pop;
+                    }
+                    Some(crate::screens::prompts::SaveFailedChoice::Cancel) => {
+                        self.overlay = Overlay::None;
                     }
                     None => {}
                 }

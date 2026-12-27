@@ -1214,12 +1214,17 @@ impl Books {
         if let Some((entry, res)) = open_prepared {
             match res {
                 Ok(path) => {
-                    let mut book = entry.to_book(&self.store);
-                    book.path = path;
-                    if let Err(e) = self.open_book(book, cx.theme) {
-                        cx.toast(format!("Couldn't open {}: {e:#}", entry.title), None);
+                    if let Err(e) = crate::zen::kindle_lib::validate_book_file(&path) {
+                        crate::zen::kindle_lib::purge_cached_copy(&self.store, &path);
+                        cx.toast(format!("{} isn't a valid book; removed bad copy ({e})", entry.title), None);
                     } else {
-                        cx.refresh(self.screen, RefreshMode::Clean);
+                        let mut book = entry.to_book(&self.store);
+                        book.path = path;
+                        if let Err(e) = self.open_book(book, cx.theme) {
+                            cx.toast(format!("Couldn't open {}: {e:#}", entry.title), None);
+                        } else {
+                            cx.refresh(self.screen, RefreshMode::Clean);
+                        }
                     }
                 }
                 Err(e) => {
@@ -1273,36 +1278,52 @@ impl Books {
         zen.kindle_error.clone()
     }
 
-    pub(super) fn open_kindle_book(&mut self, id: &str, cx: &mut EventCx) {
-        let entry = self.zen.as_ref().and_then(|z| z.kindle_entries.iter().find(|e| e.book_id() == id).cloned());
-        let Some(entry) = entry else { return };
+    /// Opens a book from the scanned Kindle Virtual Library entries. Returns
+    /// `false` if the catalog hasn't been scanned yet (e.g. a Home card tapped
+    /// before opening the Kindle tab) so the caller can fall back to `open_book`.
+    pub(super) fn open_kindle_book(&mut self, id: &str, cx: &mut EventCx) -> bool {
+        let normalized = crate::zen::kindle_lib::normalize_book_id(id);
+        let entry = self
+            .zen
+            .as_ref()
+            .and_then(|z| z.kindle_entries.iter().find(|e| e.book_id() == normalized).cloned());
+        let Some(entry) = entry else { return false };
         if entry.open_mode == crate::zen::kindle_lib::OpenMode::Unavailable {
             cx.toast("This book isn't downloaded on the Kindle yet", None);
-            return;
+            return true;
         }
         if let Some(cached) = crate::zen::kindle_lib::fresh_cached_epub(&self.store, &entry) {
+            if let Err(e) = crate::zen::kindle_lib::validate_book_file(&cached) {
+                crate::zen::kindle_lib::purge_cached_copy(&self.store, &cached);
+                cx.toast(format!("{} isn't a valid book; removed bad copy ({e})", entry.title), None);
+                return true;
+            }
             let mut book = entry.to_book(&self.store);
             book.path = cached;
             if let Err(e) = self.open_book(book, cx.theme) {
                 cx.toast(format!("Couldn't open {}: {e:#}", entry.title), None);
             }
-            return;
+            return true;
         }
         if entry.open_mode == crate::zen::kindle_lib::OpenMode::Direct
             && let Some(src) = &entry.source_path
             && src.is_file()
         {
+            if let Err(e) = crate::zen::kindle_lib::validate_book_file(src) {
+                cx.toast(format!("{} isn't a valid book ({e})", entry.title), None);
+                return true;
+            }
             let mut book = entry.to_book(&self.store);
             book.path = src.clone();
             if let Err(e) = self.open_book(book, cx.theme) {
                 cx.toast(format!("Couldn't open {}: {e:#}", entry.title), None);
             }
-            return;
+            return true;
         }
         if let Some(zen) = &mut self.zen {
             if zen.kindle_prep.is_some() {
                 cx.toast("Already preparing a Kindle book…", None);
-                return;
+                return true;
             }
             let (store, waker, e_clone) = (self.store.clone(), self.worker.waker(), entry.clone());
             cx.toast(format!("Preparing {}…", entry.title), None);
@@ -1312,6 +1333,7 @@ impl Books {
             ));
             cx.redraw();
         }
+        true
     }
     /// Awake again: today's numbers and the time are behind.
     pub(super) fn zen_woke(&mut self) {

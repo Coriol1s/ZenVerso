@@ -74,13 +74,7 @@ impl Screen for Reader {
 
     fn on_top_drawer_book(&mut self, action: TopDrawerBookAction, cx: &mut EventCx) -> Action {
         match action {
-            TopDrawerBookAction::CloseBook => match self.close() {
-                Ok(()) => Action::Pop,
-                Err(e) => {
-                    cx.toast(e.to_string(), None);
-                    Action::None
-                }
-            },
+            TopDrawerBookAction::CloseBook => self.leave_book(Leave::Back, cx),
             TopDrawerBookAction::Go(_) => Action::None,
             TopDrawerBookAction::Search => {
                 self.open_search(None, cx);
@@ -222,6 +216,7 @@ impl Screen for Reader {
             Overlay::Install(sheet) => sheet.draw(cx),
             Overlay::XRay(popup) => popup.draw(cx),
             Overlay::End(sheet) => sheet.draw(cx),
+            Overlay::SaveFailed(ov) => ov.prompt.draw(cx),
             Overlay::ImageViewer(_) => {}
         }
         // Drawing the card may have taken a reply that matched another span.
@@ -229,6 +224,7 @@ impl Screen for Reader {
         // Without a page, the centred message above is the only one.
         let settings_failed = self.settings_save_pending && self.settings_save_at.is_none();
         if self.shown.is_some()
+            && !matches!(self.overlay, Overlay::SaveFailed(_))
             && (self.layout_notice() || self.error.is_some() || self.save_error.is_some() || settings_failed)
         {
             let message: std::borrow::Cow<'_, str> = self
@@ -501,6 +497,13 @@ impl Screen for Reader {
                     self.on_search(event, cx);
                 }
                 consumed
+            }
+            Overlay::SaveFailed(_) => {
+                if matches!(input, crate::platform::TextInput::Dismiss) {
+                    self.overlay = Overlay::None;
+                    cx.redraw();
+                }
+                true
             }
             _ => false,
         }

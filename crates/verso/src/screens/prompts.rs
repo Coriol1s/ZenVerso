@@ -141,7 +141,93 @@ impl UsbPrompt {
     }
 }
 
-/// The exit and USB prompts, for `screens/fit_tests.rs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveFailedChoice {
+    TryAgain,
+    LeaveAnyway,
+    Cancel,
+}
+
+/// Modal prompt shown when saving fails while closing a book or exiting the
+/// app: offers *Try again* and *Leave anyway* so the reader is never trapped.
+pub struct SaveFailedPrompt {
+    sheet: Sheet,
+    first: Button,
+    second: Button,
+    text: Rect,
+    detail: Option<Rect>,
+    message: String,
+    reason: String,
+}
+impl SaveFailedPrompt {
+    pub fn for_close(t: &Theme, screen: Rect, reason: &str, l10n: L10n) -> Self {
+        Self::new(t, screen, l10n.t("save-failed-close-message").into_owned(), reason, l10n)
+    }
+
+    pub fn for_exit(t: &Theme, screen: Rect, reason: &str, l10n: L10n) -> Self {
+        Self::new(t, screen, l10n.t("save-failed-exit-message").into_owned(), reason, l10n)
+    }
+
+    fn new(t: &Theme, screen: Rect, message: String, reason: &str, l10n: L10n) -> Self {
+        let reason = reason.trim().to_owned();
+        let has_reason = !reason.is_empty();
+        let sheet_h = if has_reason { 68.0 } else { 60.0 };
+        let sheet = Sheet::open(l10n.t("save-failed-title"), t.mm(sheet_h).min(screen.h), screen, t);
+        let content = sheet.content(t);
+        let mut first = Button::new(l10n.t("common-try-again"), ButtonKind::Primary);
+        first.place(Rect::new(content.x, screen.bottom() - t.mm(24.0), content.w, t.button_h), t);
+        let mut second = Button::new(l10n.t("save-failed-leave-anyway"), ButtonKind::Secondary);
+        second.place(Rect::new(content.x, screen.bottom() - t.mm(12.0), content.w, t.button_h), t);
+        let text_h = t.mm(16.0);
+        let text = Rect { h: text_h, ..content };
+        let detail = has_reason.then(|| {
+            let y = text.bottom() + t.mm(1.5);
+            let max_bottom = first.rect().y - t.mm(2.0);
+            Rect::new(content.x, y, content.w, (max_bottom - y).max(0))
+        });
+        Self { sheet, first, second, text, detail, message, reason }
+    }
+
+    pub fn visual_state(&self) -> (bool, bool, bool) {
+        (self.sheet.is_pressed(), self.first.is_pressed(), self.second.is_pressed())
+    }
+
+    pub fn draw(&self, cx: &mut DrawCx) {
+        self.sheet.draw(cx);
+        cx.paragraph(&self.message, cx.theme.small, self.text, HAlign::Left);
+        if let Some(rect) = self.detail
+            && rect.h > 0
+        {
+            cx.line(&self.reason, cx.theme.caption.gray(crate::ui::theme::INK2), rect, HAlign::Left);
+        }
+        self.first.draw(cx);
+        self.second.draw(cx);
+    }
+
+    pub fn on_gesture(&mut self, g: &Gesture) -> Option<SaveFailedChoice> {
+        if self.sheet.on_gesture(g) {
+            Some(SaveFailedChoice::Cancel)
+        } else if self.first.on_gesture(g) {
+            Some(SaveFailedChoice::TryAgain)
+        } else if self.second.on_gesture(g) {
+            Some(SaveFailedChoice::LeaveAnyway)
+        } else {
+            None
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn try_again_rect(&self) -> Rect {
+        self.first.rect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn leave_anyway_rect(&self) -> Rect {
+        self.second.rect()
+    }
+}
+
+/// The exit, save-failed and USB prompts, for `screens/fit_tests.rs`.
 #[cfg(test)]
 pub(super) fn fit_samples(
     t: &Theme,
@@ -157,6 +243,16 @@ pub(super) fn fit_samples(
             .body(exit.text, text_h(text, &exit.message(), t.small, exit.text.w))
     };
     let mut parts = vec![exit(false), exit(true)];
+    let close_err = SaveFailedPrompt::for_close(t, screen, "Invalid argument (os error 22)", l10n);
+    parts.push(
+        Parts::new("SaveFailedPrompt close", close_err.sheet.rect(), [close_err.first.rect(), close_err.second.rect()])
+            .body(close_err.text, text_h(text, &close_err.message, t.small, close_err.text.w)),
+    );
+    let exit_err = SaveFailedPrompt::for_exit(t, screen, "Invalid argument (os error 22)", l10n);
+    parts.push(
+        Parts::new("SaveFailedPrompt exit", exit_err.sheet.rect(), [exit_err.first.rect(), exit_err.second.rect()])
+            .body(exit_err.text, text_h(text, &exit_err.message, t.small, exit_err.text.w)),
+    );
     let mut usb = |device, name| {
         let usb = UsbPrompt::on(device, t, screen, l10n);
         Parts::new(name, usb.sheet.rect(), [usb.exit.rect(), usb.stay.rect()])

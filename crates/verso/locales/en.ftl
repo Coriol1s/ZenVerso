@@ -410,6 +410,10 @@ exit-ssh-stopping = Stopping SSH…
 exit-stop-and-exit = Stop and exit
 exit-stop-ssh-failed = Couldn't stop SSH. Try again or choose Exit.
 exit-dictionary-busy = Still saving dictionary settings. Try again in a moment.
+save-failed-title = Couldn’t save your place
+save-failed-close-message = Your place wasn’t saved. Try again, or leave the book without saving.
+save-failed-exit-message = Your place wasn’t saved. Try again, or exit without saving.
+save-failed-leave-anyway = Leave anyway
 usb-title = USB connected
 usb-message =
     { $device ->

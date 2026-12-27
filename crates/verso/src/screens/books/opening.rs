@@ -65,8 +65,7 @@ impl Books {
             cx.toast(error.clone(), None);
             return;
         }
-        if id.starts_with("cc:") {
-            self.open_kindle_book(&id, cx);
+        if crate::zen::kindle_lib::is_kindle_book_id(&id) && self.open_kindle_book(&id, cx) {
             return;
         }
         let Some(book) = self.reading_book(&id) else { return };
@@ -183,6 +182,7 @@ impl Books {
             && let Err(e) = reader.close()
         {
             let message = e.to_string();
+            reader.prompt_save_failed(&message, cx);
             cx.toast(message, None);
             return false;
         }
@@ -221,10 +221,28 @@ impl Books {
     /// Opens `book` in a reader, or fails without opening when its saved
     /// state can't be read: a passing read error must not open it at the
     /// start, whose first presented page would then be saved over its place.
-    pub(super) fn open_book(&mut self, book: Book, t: &Theme) -> anyhow::Result<()> {
+    pub(super) fn open_book(&mut self, mut book: Book, t: &Theme) -> anyhow::Result<()> {
         if crate::library::format::BookFormat::from_path(&book.path) == Some(crate::library::format::BookFormat::External) {
             self.external = Some(book);
             return Ok(());
+        }
+        // Migrate any legacy `cc:` Kindle ID (e.g. from a pre-1.1.2 `home.json`)
+        // to the FAT32-safe `cc-` prefix so saving never hits `EINVAL` (os error 22).
+        if book.id.starts_with("cc:") {
+            let normalized = crate::zen::kindle_lib::normalize_book_id(&book.id);
+            book.id = normalized.clone();
+            book.annotation_id = normalized.clone();
+            book.legacy_id = normalized;
+        }
+        // Reject corrupted cached copies (e.g. raw JSON from v1.1.1) before
+        // crengine opens them, and delete the bad copy so the next open reconverts.
+        if crate::zen::kindle_lib::is_in_cache(&self.store, &book.path)
+            && let Err(e) = crate::zen::kindle_lib::validate_book_file(&book.path)
+        {
+            crate::zen::kindle_lib::purge_cached_copy(&self.store, &book.path);
+            return Err(anyhow::Error::new(InvalidCachedBook(format!(
+                "This file isn't a valid book ({e}); removed bad copy."
+            ))));
         }
         // Only an unreadable record is an error; one that doesn't parse is
         // set aside (lost either way) and the book opens fresh.
@@ -631,9 +649,22 @@ pub(super) fn load_states<'a>(
 }
 
 /// A book whose saved state couldn't be read stays closed (`open_book`).
+#[derive(Debug)]
+struct InvalidCachedBook(String);
+impl std::fmt::Display for InvalidCachedBook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for InvalidCachedBook {}
+
 fn open_failed(e: &anyhow::Error, cx: &mut EventCx) {
     log::warn!("not opening the book: {e:#}");
-    cx.toast(cx.l10n.t("library-open-state-unreadable"), None);
+    if let Some(bad) = e.downcast_ref::<InvalidCachedBook>() {
+        cx.toast(bad.0.clone(), None);
+    } else {
+        cx.toast(cx.l10n.t("library-open-state-unreadable"), None);
+    }
 }
 
 /// The open book's reader and file, carried through a rebuild at the same

@@ -776,3 +776,85 @@ fn an_untitled_book_is_named_by_its_file() {
     test_cx(&theme, |cx| r.receive(opened("A Quiet Test Book"), cx));
     assert_eq!(r.metadata.title, "A Quiet Test Book");
 }
+
+#[test]
+fn failed_book_close_offers_try_again_and_leave_anyway() -> anyhow::Result<()> {
+    let theme = Theme::for_dpi(150);
+    let (mut r, commands) = test_reader("close-save-fail");
+    r.pages = 10;
+    r.layout = LayoutState::Idle { trying: false };
+    test_cx(&theme, |cx| r.receive(Reply::Page(text_page(0)), cx));
+    r.after_present();
+
+    // Block `books/book.json` with a non-empty directory so atomic rename fails cleanly.
+    let blocker = r.store.root().join("books").join("book.json");
+    let _ = std::fs::remove_file(&blocker);
+    std::fs::create_dir_all(blocker.join("keep"))?;
+    // Queue a position write so `close()` attempts to save it.
+    r.cache.insert(text_page(1), (0, 0));
+    test_cx(&theme, |cx| {
+        r.on_gesture(Gesture::Tap(crate::geom::Point::new(550, 400)), cx);
+    });
+    r.after_present();
+
+    // Closing from the Top Drawer opens the SaveFailed prompt instead of trapping.
+    let mut action = Action::None;
+    test_cx(&theme, |cx| {
+        action = r.on_top_drawer_book(TopDrawerBookAction::CloseBook, cx);
+    });
+    assert!(matches!(action, Action::None));
+    let (try_again, leave_anyway) = match &r.overlay {
+        Overlay::SaveFailed(ov) => (ov.prompt.try_again_rect().center(), ov.prompt.leave_anyway_rect().center()),
+        _ => panic!("expected Overlay::SaveFailed"),
+    };
+
+    // Tapping Try again while saving still fails keeps the prompt open.
+    test_cx(&theme, |cx| {
+        r.on_gesture(Gesture::Down(try_again), cx);
+        action = r.on_gesture(Gesture::Tap(try_again), cx);
+    });
+    assert!(matches!(action, Action::None));
+    assert!(matches!(r.overlay, Overlay::SaveFailed(_)));
+
+    // Tapping Leave anyway closes the book anyway and sends Command::Close.
+    test_cx(&theme, |cx| {
+        r.on_gesture(Gesture::Down(leave_anyway), cx);
+        action = r.on_gesture(Gesture::Tap(leave_anyway), cx);
+    });
+    assert!(matches!(action, Action::Pop), "Leave anyway must close the book");
+    assert!(commands.try_iter().any(|c| matches!(c, Command::Close)));
+
+    // Now test Try again succeeding once the save blocker is removed.
+    let (mut r2, commands2) = test_reader("close-save-retry");
+    r2.pages = 10;
+    r2.layout = LayoutState::Idle { trying: false };
+    test_cx(&theme, |cx| r2.receive(Reply::Page(text_page(0)), cx));
+    r2.after_present();
+    let blocker2 = r2.store.root().join("books").join("book.json");
+    let _ = std::fs::remove_file(&blocker2);
+    std::fs::create_dir_all(blocker2.join("keep"))?;
+    r2.cache.insert(text_page(1), (0, 0));
+    test_cx(&theme, |cx| {
+        r2.on_gesture(Gesture::Tap(crate::geom::Point::new(550, 400)), cx);
+    });
+    r2.after_present();
+    test_cx(&theme, |cx| {
+        action = r2.on_top_drawer_book(TopDrawerBookAction::CloseBook, cx);
+    });
+    assert!(matches!(action, Action::None));
+    let try_again2 = match &r2.overlay {
+        Overlay::SaveFailed(ov) => ov.prompt.try_again_rect().center(),
+        _ => panic!("expected Overlay::SaveFailed"),
+    };
+    std::fs::remove_dir_all(&blocker2)?;
+    test_cx(&theme, |cx| {
+        r2.on_gesture(Gesture::Down(try_again2), cx);
+        action = r2.on_gesture(Gesture::Tap(try_again2), cx);
+    });
+    assert!(matches!(action, Action::Pop), "Try again must close once saving works");
+    assert!(commands2.try_iter().any(|c| matches!(c, Command::Close)));
+
+    let _ = std::fs::remove_dir_all(r.store.root());
+    let _ = std::fs::remove_dir_all(r2.store.root());
+    Ok(())
+}

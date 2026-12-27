@@ -18,8 +18,26 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub const DEFAULT_CC_DB: &str = "/var/local/cc.db";
+/// Prefix for Kindle Virtual Library book IDs. Uses `-` rather than `:` because
+/// Kindle FAT32 storage rejects `:` in `books/<id>.json` filenames (`EINVAL`).
+pub const BOOK_ID_PREFIX: &str = "cc-";
 const CACHE_DIR_NAME: &str = "kindle-cache";
 const CONVERTER_VERSION: u32 = 5;
+
+/// True for current (`cc-`) and legacy (`cc:`) Kindle Virtual Library book IDs.
+pub fn is_kindle_book_id(id: &str) -> bool {
+    id.starts_with(BOOK_ID_PREFIX) || id.starts_with("cc:")
+}
+
+/// Normalizes a current (`cc-`) or legacy (`cc:`) Kindle book ID to a
+/// FAT32-safe `cc-<sanitized>` ID.
+pub fn normalize_book_id(id: &str) -> String {
+    if let Some(rest) = id.strip_prefix("cc:").or_else(|| id.strip_prefix(BOOK_ID_PREFIX)) {
+        format!("{BOOK_ID_PREFIX}{}", sanitize_uuid(rest))
+    } else {
+        id.to_owned()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenMode {
@@ -50,7 +68,7 @@ pub struct KindleEntry {
 
 impl KindleEntry {
     pub fn book_id(&self) -> String {
-        format!("cc:{}", self.uuid)
+        format!("{BOOK_ID_PREFIX}{}", sanitize_uuid(&self.uuid))
     }
 
     /// Converts this catalog entry into a Verso `Book` for display in the
@@ -111,6 +129,10 @@ pub fn cache_dir(store: &Store) -> PathBuf {
     store.root().join(CACHE_DIR_NAME)
 }
 
+pub fn is_in_cache(store: &Store, path: &Path) -> bool {
+    path.starts_with(cache_dir(store))
+}
+
 fn sanitize_uuid(uuid: &str) -> String {
     let clean: String =
         uuid.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).collect();
@@ -125,16 +147,112 @@ fn cache_meta_path(store: &Store, uuid: &str) -> PathBuf {
     cache_dir(store).join(format!("{}.json", sanitize_uuid(uuid)))
 }
 
+fn cache_positions_path(store: &Store, uuid: &str) -> PathBuf {
+    cache_dir(store).join(format!("{}.positions.json", sanitize_uuid(uuid)))
+}
+
+/// True when `path` is a real ZIP-packaged EPUB (magic `PK\x03\x04`, valid
+/// central directory, and at least one EPUB entry). Rejects raw JSON position
+/// maps, error pages, empty files, and truncated archives.
+pub fn is_valid_epub(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut magic = [0u8; 4];
+    if file.read_exact(&mut magic).is_err() || &magic != b"PK\x03\x04" {
+        return false;
+    }
+    if file.seek(SeekFrom::Start(0)).is_err() {
+        return false;
+    }
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return false;
+    };
+    if archive.is_empty() {
+        return false;
+    }
+    (0..archive.len()).any(|i| {
+        archive.by_index_raw(i).ok().and_then(|f| f.name().ok().map(|n| n.to_ascii_lowercase())).is_some_and(|lower| {
+            lower == "mimetype"
+                || lower == "meta-inf/container.xml"
+                || lower.ends_with(".opf")
+                || lower.ends_with(".xhtml")
+                || lower.ends_with(".html")
+                || lower.ends_with(".htm")
+        })
+    })
+}
+
+/// Checks that `path` looks like a real book matching its extension before
+/// handing it to the reader.
+pub fn validate_book_file(path: &Path) -> Result<()> {
+    use std::io::Read;
+    ensure!(path.is_file(), "book file not found: {}", path.display());
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "epub" => ensure!(is_valid_epub(path), "file is not a valid EPUB"),
+        "cbz" => {
+            let mut file = std::fs::File::open(path)?;
+            let mut magic = [0u8; 4];
+            ensure!(file.read_exact(&mut magic).is_ok() && &magic == b"PK\x03\x04", "file is not a valid CBZ");
+            let archive = zip::ZipArchive::new(std::fs::File::open(path)?).context("file is not a valid CBZ")?;
+            ensure!(!archive.is_empty(), "CBZ archive is empty");
+        }
+        "pdf" => {
+            let mut file = std::fs::File::open(path)?;
+            let mut head = [0u8; 1024];
+            let n = file.read(&mut head)?;
+            ensure!(head[..n].windows(5).any(|w| w == b"%PDF-"), "file is not a valid PDF");
+        }
+        "mobi" | "azw" | "azw3" | "prc" => {
+            let mut file = std::fs::File::open(path)?;
+            let mut head = [0u8; 68];
+            let n = file.read(&mut head)?;
+            ensure!(
+                n >= 68 && (&head[60..68] == b"BOOKMOBI" || &head[60..68] == b"TEXtREAd"),
+                "file is not a valid MOBI/AZW book"
+            );
+        }
+        "kfx" => bail!("KFX books must be converted before opening"),
+        _ => {
+            let len = std::fs::metadata(path)?.len();
+            ensure!(len > 0, "book file is empty");
+        }
+    }
+    Ok(())
+}
+
+/// Deletes a bad cached copy in `kindle-cache/` and its sibling metadata/position
+/// files so it can never be reopened. Never deletes files outside `kindle-cache/`.
+pub fn purge_cached_copy(store: &Store, path: &Path) {
+    if !is_in_cache(store, path) {
+        return;
+    }
+    let _ = std::fs::remove_file(path);
+    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+        let dir = cache_dir(store);
+        let _ = std::fs::remove_file(dir.join(format!("{stem}.json")));
+        let _ = std::fs::remove_file(dir.join(format!("{stem}.positions.json")));
+    }
+}
+
 fn source_sig(path: &Path) -> Option<(u64, u64)> {
     let meta = std::fs::metadata(path).ok()?;
     let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
     Some((meta.len(), mtime))
 }
 
-/// Returns the cached EPUB path if it exists and matches the current source file.
+/// Returns the cached EPUB path if it exists, is a valid EPUB, and matches the
+/// current source file. Invalid cached files are deleted automatically.
 pub fn fresh_cached_epub(store: &Store, entry: &KindleEntry) -> Option<PathBuf> {
     let epub = cache_epub_path(store, &entry.uuid);
     if !epub.is_file() {
+        return None;
+    }
+    if !is_valid_epub(&epub) {
+        log::warn!("removing invalid cached EPUB {}", epub.display());
+        purge_cached_copy(store, &epub);
         return None;
     }
     let meta_raw = std::fs::read(cache_meta_path(store, &entry.uuid)).ok()?;
@@ -327,19 +445,40 @@ pub fn prepare_book(store: &Store, entry: &KindleEntry) -> Result<PathBuf> {
     ensure!(src.exists(), "book file not found on device: {}", src.display());
 
     if entry.open_mode == OpenMode::Direct {
+        validate_book_file(src).with_context(|| format!("{} isn't a valid book", entry.title))?;
         return Ok(src.to_path_buf());
     }
     ensure!(entry.open_mode == OpenMode::Convert, "this Kindle format cannot be opened");
 
     let dir = cache_dir(store);
     std::fs::create_dir_all(&dir)?;
+    let stem = sanitize_uuid(&entry.uuid);
     let out = cache_epub_path(store, &entry.uuid);
-    let tmp = dir.join(format!(".{}.epub.part", sanitize_uuid(&entry.uuid)));
+    // Temp file MUST end in `.epub` because `kindle-helper` derives its
+    // position-map path via `re.sub(r"\.epub$", ".positions.json", output_path)`;
+    // any other suffix (like `.epub.part`) makes `map_path == output_path` and
+    // overwrites the converted EPUB with raw JSON!
+    let tmp = dir.join(format!(".part_{stem}.epub"));
+    let tmp_positions = dir.join(format!(".part_{stem}.positions.json"));
     let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::remove_file(&tmp_positions);
 
-    run_conversion_pipeline(store, src, &tmp, &dir)?;
-    ensure!(tmp.is_file(), "conversion helper finished without creating an EPUB");
+    let converted = run_conversion_pipeline(store, src, &tmp, &dir);
+    if let Err(err) = converted {
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(&tmp_positions);
+        return Err(err);
+    }
+    if !tmp.is_file() || !is_valid_epub(&tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(&tmp_positions);
+        purge_cached_copy(store, &out);
+        bail!("converted file isn't a valid EPUB; removed bad copy");
+    }
     std::fs::rename(&tmp, &out)?;
+    if tmp_positions.is_file() {
+        let _ = std::fs::rename(&tmp_positions, cache_positions_path(store, &entry.uuid));
+    }
 
     if let Some((size, mtime)) = source_sig(src) {
         let meta = CacheMeta {
@@ -974,5 +1113,133 @@ con.close()
             assert!((entries[0].percent_finished - 42.5).abs() < 0.01);
             assert_eq!(entries[0].thumbnail_path.as_deref(), Some(Path::new("/mnt/us/system/thumbnails/dune.jpg")));
         }
+    }
+
+    fn write_minimal_epub(path: &Path) {
+        use std::io::Write;
+        let file = std::fs::File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file("mimetype", opts).unwrap();
+        zip.write_all(b"application/epub+zip").unwrap();
+        zip.start_file("META-INF/container.xml", opts).unwrap();
+        zip.write_all(b"<container/>").unwrap();
+        zip.finish().unwrap();
+    }
+
+    fn sample_entry(uuid: &str, src: PathBuf) -> KindleEntry {
+        KindleEntry {
+            uuid: uuid.to_owned(),
+            title: "Sample Book".to_owned(),
+            authors: "Author".to_owned(),
+            source_path: Some(src),
+            thumbnail_path: None,
+            mime_type: "application/x-kfx-ebook".to_owned(),
+            cde_key: "B000SAMPLE".to_owned(),
+            is_drm: true,
+            percent_finished: 0.0,
+            last_access: 0,
+            size_bytes: 10,
+            open_mode: OpenMode::Convert,
+        }
+    }
+
+    #[test]
+    fn book_id_uses_cc_dash_and_normalizes_legacy_cc_colon() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().to_path_buf());
+        let entry = sample_entry("3253359f:f2a3/4078-84ef", dir.path().join("book.kfx"));
+        let id = entry.book_id();
+        assert!(id.starts_with("cc-"), "expected cc- prefix, got {id}");
+        assert!(!id.contains(':'), "FAT32 forbids ':' in filename: {id}");
+        assert!(!id.contains('/'), "path separator forbidden in id: {id}");
+        assert!(is_kindle_book_id(&id));
+        assert!(is_kindle_book_id("cc:3253359f-f2a3-4078"));
+        assert_eq!(normalize_book_id("cc:3253359f-f2a3-4078"), "cc-3253359f-f2a3-4078");
+
+        // Writing reading state under this ID creates `books/cc-*.json` cleanly.
+        let path = store.root().join("books").join(format!("{id}.json"));
+        crate::store::atomic_bytes(&path, br#"{"progress":100}"#).unwrap();
+        assert!(path.is_file());
+    }
+
+    #[test]
+    fn prepare_book_temp_path_ends_in_epub_so_positions_json_never_overwrites_book() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().join("data"));
+        std::fs::create_dir_all(store.root()).unwrap();
+
+        let src = dir.path().join("book.kfx");
+        std::fs::write(&src, b"dummy-kfx").unwrap();
+
+        // Mock kindle-helper that reproduces kindle_helper.py's exact behavior:
+        // writes a valid ZIP EPUB to `--output`, then writes position JSON to
+        // `re.sub(r"\.epub$", ".positions.json", output_path)`.
+        let helper = store.root().join("kindle-helper");
+        let script = r#"#!/usr/bin/env python3
+import re, sys, zipfile
+out = sys.argv[sys.argv.index("--output") + 1]
+with zipfile.ZipFile(out, "w") as zf:
+    zf.writestr("mimetype", "application/epub+zip")
+    zf.writestr("META-INF/container.xml", "<container/>")
+map_path = re.sub(r"\.epub$", ".positions.json", out)
+with open(map_path, "w") as f:
+    f.write('{"version":1,"max_pid":838887,"fragments":[]}')
+"#;
+        std::fs::write(&helper, script).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let entry = sample_entry("3253359f-f2a3-4078-84ef", src);
+        let epub = prepare_book(&store, &entry).unwrap();
+        assert!(is_valid_epub(&epub), "EPUB must remain a valid ZIP archive, not JSON");
+        assert_eq!(fresh_cached_epub(&store, &entry).as_deref(), Some(epub.as_path()));
+        assert!(cache_positions_path(&store, &entry.uuid).is_file());
+    }
+
+    #[test]
+    fn invalid_book_copy_is_rejected_and_deleted() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().join("data"));
+        std::fs::create_dir_all(cache_dir(&store)).unwrap();
+
+        let src = dir.path().join("book.kfx");
+        std::fs::write(&src, b"dummy-kfx").unwrap();
+        let entry = sample_entry("bad-copy-uuid", src.clone());
+
+        // 1. Pre-existing corrupted cached EPUB (raw JSON from v1.1.1) is purged.
+        let cached = cache_epub_path(&store, &entry.uuid);
+        let meta = cache_meta_path(&store, &entry.uuid);
+        std::fs::write(&cached, br#"{"version":1,"max_pid":838887,"fragments":[]}"#).unwrap();
+        std::fs::write(&meta, br#"{"version":5,"uuid":"bad-copy-uuid"}"#).unwrap();
+        assert!(!is_valid_epub(&cached));
+        assert!(validate_book_file(&cached).is_err());
+        assert!(fresh_cached_epub(&store, &entry).is_none());
+        assert!(!cached.exists(), "bad cached EPUB must be deleted");
+        assert!(!meta.exists(), "bad cached EPUB's metadata must be deleted");
+
+        // 2. A converter that outputs non-EPUB data fails and deletes the bad copy.
+        let helper = store.root().join("kindle-helper");
+        let script = r#"#!/usr/bin/env python3
+import sys
+out = sys.argv[sys.argv.index("--output") + 1]
+with open(out, "w") as f:
+    f.write('{"version":1,"max_pid":838887}')
+"#;
+        std::fs::write(&helper, script).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let err = prepare_book(&store, &entry).unwrap_err();
+        assert!(err.to_string().contains("not a valid EPUB") || err.to_string().contains("isn't a valid EPUB"));
+        assert!(!cached.exists());
+        assert!(
+            std::fs::read_dir(cache_dir(&store)).unwrap().count() == 0,
+            "no bad temporary or cached files left behind"
+        );
+
+        // 3. Valid EPUB passes validate_book_file.
+        let good = dir.path().join("good.epub");
+        write_minimal_epub(&good);
+        assert!(validate_book_file(&good).is_ok());
     }
 }

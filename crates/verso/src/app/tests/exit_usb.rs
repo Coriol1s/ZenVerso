@@ -266,3 +266,58 @@ fn passcode_exit_flushes_every_screen_and_keeps_exit_code_on_save_error() {
     assert!(app.wants_exit());
     assert_eq!(app.exit_code(), verso_update::launcher::EXIT_PASSCODE);
 }
+
+#[test]
+fn failed_exit_offers_try_again_and_leave_anyway() {
+    use std::cell::Cell;
+    struct SaveStub(Rc<Cell<bool>>);
+    impl Screen for SaveStub {
+        fn draw(&mut self, _: &mut DrawCx) {}
+        fn on_gesture(&mut self, _: Gesture, _: &mut EventCx) -> Action {
+            Action::None
+        }
+        fn on_quit(&mut self) -> anyhow::Result<()> {
+            anyhow::ensure!(self.0.get(), "Invalid argument (os error 22)");
+            Ok(())
+        }
+    }
+    let info =
+        DeviceInfo { name: "test".into(), width: 600, height: 800, dpi: 150, color: crate::gfx::ColorMode::Gray8 };
+    let can_save = Rc::new(Cell::new(false));
+    let mut app = App::new(&info, Theme::for_dpi(150), Box::new(SaveStub(can_save.clone())));
+    app.frame();
+
+    // First exit fails to save: opens SaveFailedPrompt with Try again and Leave anyway.
+    app.request_exit();
+    assert!(app.wants_exit());
+    assert!(!app.on_quit());
+    assert!(!app.wants_exit());
+    assert!(app.save_error_prompt.is_some());
+    assert_eq!(app.screen_name(), "SaveFailedPrompt");
+    assert!(!app.frame().is_empty());
+
+    // Tapping Try again while save still fails retries and re-opens the prompt.
+    let try_again = app.save_error_prompt.as_ref().unwrap().try_again_rect().center();
+    tap(&mut app, try_again);
+    assert!(app.wants_exit());
+    assert!(!app.on_quit());
+    assert!(app.save_error_prompt.is_some());
+
+    // Tapping Leave anyway exits even while saving still fails.
+    let leave_anyway = app.save_error_prompt.as_ref().unwrap().leave_anyway_rect().center();
+    tap(&mut app, leave_anyway);
+    assert!(app.wants_exit());
+    assert!(app.on_quit(), "Leave anyway must exit without trapping the user");
+
+    // And Try again succeeds once saving works again.
+    let mut app2 = App::new(&info, Theme::for_dpi(150), Box::new(SaveStub(can_save.clone())));
+    app2.frame();
+    app2.request_exit();
+    assert!(!app2.on_quit());
+    assert!(app2.save_error_prompt.is_some());
+    can_save.set(true);
+    let try_again = app2.save_error_prompt.as_ref().unwrap().try_again_rect().center();
+    tap(&mut app2, try_again);
+    assert!(app2.wants_exit());
+    assert!(app2.on_quit());
+}

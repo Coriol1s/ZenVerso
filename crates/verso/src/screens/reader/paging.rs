@@ -107,7 +107,7 @@ impl Reader {
             Overlay::End(Box::new(EndSheet::new(cx.theme, self.screen, &title, read, next_title.as_deref(), cx.l10n)));
         cx.redraw();
     }
-    /// Closes the book for `leave`, unless saving fails.
+    /// Closes the book for `leave`, or shows *Try again* / *Leave anyway* if saving fails.
     pub(super) fn leave_book(&mut self, leave: Leave, cx: &mut EventCx) -> Action {
         match self.close() {
             Ok(()) => {
@@ -115,10 +115,23 @@ impl Reader {
                 Action::Pop
             }
             Err(e) => {
-                cx.toast(e.to_string(), None);
+                let err = e.to_string();
+                self.overlay = Overlay::SaveFailed(Box::new(SaveFailedOverlay {
+                    prompt: crate::screens::prompts::SaveFailedPrompt::for_close(cx.theme, self.screen, &err, cx.l10n),
+                    leave,
+                }));
+                cx.redraw();
                 Action::None
             }
         }
+    }
+    /// Opens the *Try again* / *Leave anyway* close prompt after an external close failure.
+    pub fn prompt_save_failed(&mut self, error: &str, cx: &mut EventCx) {
+        self.overlay = Overlay::SaveFailed(Box::new(SaveFailedOverlay {
+            prompt: crate::screens::prompts::SaveFailedPrompt::for_close(cx.theme, self.screen, error, cx.l10n),
+            leave: Leave::Back,
+        }));
+        cx.redraw();
     }
     pub(super) fn go(&mut self, page: usize, cx: &mut EventCx) {
         self.go_to(page, true, cx);
