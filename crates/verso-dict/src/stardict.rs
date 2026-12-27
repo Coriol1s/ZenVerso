@@ -100,6 +100,144 @@ pub fn companion(base: &Path, plain: &str, compressed: &str) -> Result<(PathBuf,
     Ok((file, true))
 }
 
+/// StarDict's `stardict_strcmp`: ASCII case-insensitive comparison first,
+/// then bytewise comparison as tie-breaker.
+fn stardict_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    for (ca, cb) in a.bytes().zip(b.bytes()) {
+        let la = ca.to_ascii_lowercase();
+        let lb = cb.to_ascii_lowercase();
+        if la != lb {
+            return la.cmp(&lb);
+        }
+    }
+    if a.len() != b.len() {
+        return a.len().cmp(&b.len());
+    }
+    a.as_bytes().cmp(b.as_bytes())
+}
+
+/// Streams headwords from a StarDict `.idx` or `.idx.gz` file in constant
+/// memory, calling `visit` for each valid UTF-8 headword until `visit`
+/// returns `false` or EOF is reached.
+fn walk_idx_words(ifo_path: &Path, mut visit: impl FnMut(&str) -> bool) -> Result<()> {
+    use std::io::{BufRead, BufReader, Read};
+    let info = Info::read(ifo_path)?;
+    let base = basename(ifo_path).context("Not a StarDict .ifo or .ifo.gz file")?;
+    let (idx_path, compressed) = companion(&base, "idx", "idx.gz")?;
+    let trailer_len = if info.wide { 12usize } else { 8usize };
+    let file = fs::File::open(&idx_path)?;
+    let mut reader: Box<dyn BufRead> = if compressed {
+        Box::new(BufReader::with_capacity(64 * 1024, flate2::read::GzDecoder::new(file)))
+    } else {
+        Box::new(BufReader::with_capacity(64 * 1024, file))
+    };
+
+    let mut word_buf = Vec::with_capacity(128);
+    let mut trailer = [0u8; 12];
+    loop {
+        word_buf.clear();
+        let n = reader.read_until(0, &mut word_buf)?;
+        if n == 0 {
+            break;
+        }
+        if word_buf.last() != Some(&0) {
+            break;
+        }
+        word_buf.pop();
+        if reader.read_exact(&mut trailer[..trailer_len]).is_err() {
+            break;
+        }
+        if word_buf.is_empty() || word_buf.len() > 512 {
+            continue;
+        }
+        if let Ok(word) = std::str::from_utf8(&word_buf)
+            && !visit(word)
+        {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Returns the immediately preceding and following distinct headwords around
+/// `query` in the StarDict dictionary at `ifo_path`.
+///
+/// Works for both uncompressed `.idx` and gzip-compressed `.idx.gz`, and both
+/// 32-bit and 64-bit offsets. Handles homograph duplicates and non-exact
+/// queries (e.g. from synonyms or stems) cleanly via StarDict sort order.
+pub fn adjacent_headwords(ifo_path: &Path, query: &str) -> Result<(Option<String>, Option<String>)> {
+    let needle = query.trim();
+    if needle.is_empty() {
+        return Ok((None, None));
+    }
+    let mut prev_before_match: Option<String> = None;
+    let mut matched = false;
+    let mut next_after_match: Option<String> = None;
+    let mut lex_prev: Option<String> = None;
+    let mut lex_next: Option<String> = None;
+    let mut last_distinct: Option<String> = None;
+
+    walk_idx_words(ifo_path, |word| {
+        let same_as_needle = word.eq_ignore_ascii_case(needle);
+        if matched {
+            if !same_as_needle {
+                next_after_match = Some(word.to_owned());
+                return false;
+            }
+            return true;
+        }
+        if same_as_needle {
+            matched = true;
+            prev_before_match = last_distinct.clone();
+            return true;
+        }
+        match stardict_cmp(word, needle) {
+            std::cmp::Ordering::Less => {
+                if lex_prev.as_deref() != Some(word) {
+                    lex_prev = Some(word.to_owned());
+                }
+            }
+            std::cmp::Ordering::Greater => {
+                if lex_next.is_none() {
+                    lex_next = Some(word.to_owned());
+                }
+            }
+            std::cmp::Ordering::Equal => {
+                matched = true;
+                prev_before_match = last_distinct.clone();
+                return true;
+            }
+        }
+        if last_distinct.as_deref().is_none_or(|p| !p.eq_ignore_ascii_case(word)) {
+            last_distinct = Some(word.to_owned());
+        }
+        true
+    })?;
+
+    if matched { Ok((prev_before_match, next_after_match)) } else { Ok((lex_prev, lex_next)) }
+}
+
+/// Picks a reproducible random headword from the StarDict dictionary at
+/// `ifo_path` using `seed`.
+pub fn random_headword(ifo_path: &Path, seed: u64) -> Result<Option<String>> {
+    let info = Info::read(ifo_path)?;
+    let target = if info.count > 0 { (seed % u64::from(info.count)) as usize } else { 0 };
+    let mut chosen: Option<String> = None;
+    let mut index = 0usize;
+    walk_idx_words(ifo_path, |word| {
+        if index == target {
+            chosen = Some(word.to_owned());
+            return false;
+        }
+        if chosen.is_none() {
+            chosen = Some(word.to_owned());
+        }
+        index += 1;
+        true
+    })?;
+    Ok(chosen)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,5 +373,46 @@ mod tests {
             prop_assert!(Info::read(&sibling(&base, "ifo.gz")).is_err(), "truncated .ifo.gz refused");
         })
         .check();
+    }
+
+    #[test]
+    fn adjacent_headwords_and_random_work_on_plain_and_gzip_idx() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("sample");
+        let words = ["apple", "banana", "banana", "cherry", "date"];
+        let mut idx = Vec::new();
+        for (i, w) in words.iter().enumerate() {
+            idx.extend_from_slice(w.as_bytes());
+            idx.push(0);
+            idx.extend_from_slice(&((i as u32) * 10).to_be_bytes());
+            idx.extend_from_slice(&10u32.to_be_bytes());
+        }
+        let ifo = format!(
+            "StarDict's dict ifo file\nversion=2.4.2\nbookname=Sample\nwordcount={}\nidxfilesize={}\n",
+            words.len(),
+            idx.len()
+        );
+        let ifo_path = sibling(&base, "ifo");
+        std::fs::write(&ifo_path, &ifo).unwrap();
+        std::fs::write(sibling(&base, "idx"), &idx).unwrap();
+
+        // Exact match skips homograph duplicate.
+        assert_eq!(adjacent_headwords(&ifo_path, "banana").unwrap(), (Some("apple".into()), Some("cherry".into())));
+        // Boundary entries have None on the outer edge.
+        assert_eq!(adjacent_headwords(&ifo_path, "apple").unwrap(), (None, Some("banana".into())));
+        assert_eq!(adjacent_headwords(&ifo_path, "date").unwrap(), (Some("cherry".into()), None));
+        // Non-exact query returns lexicographical neighbors.
+        assert_eq!(adjacent_headwords(&ifo_path, "blueberry").unwrap(), (Some("banana".into()), Some("cherry".into())));
+        // Random pick returns a valid headword.
+        let picked = random_headword(&ifo_path, 3).unwrap().unwrap();
+        assert_eq!(picked, "cherry");
+
+        // Same behavior on compressed .idx.gz.
+        std::fs::remove_file(sibling(&base, "idx")).unwrap();
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(&idx).unwrap();
+        std::fs::write(sibling(&base, "idx.gz"), enc.finish().unwrap()).unwrap();
+        assert_eq!(adjacent_headwords(&ifo_path, "banana").unwrap(), (Some("apple".into()), Some("cherry".into())));
+        assert_eq!(random_headword(&ifo_path, 4).unwrap().as_deref(), Some("date"));
     }
 }

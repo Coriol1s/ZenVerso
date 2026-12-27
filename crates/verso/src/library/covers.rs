@@ -86,6 +86,20 @@ impl CoverImage {
         }
     }
 
+    /// Blits the cover into `rect`, resizing and cropping first if `self`'s
+    /// dimensions don't match `rect` (e.g. after orientation or layout change).
+    pub fn blit_fitted(&self, canvas: &mut Canvas, rect: Rect) {
+        if rect.w <= 0 || rect.h <= 0 {
+            return;
+        }
+        let (w, h) = (rect.w as u32, rect.h as u32);
+        if self.dimensions() == (w, h) {
+            self.blit(canvas, rect);
+        } else {
+            tile(self, w, h).blit(canvas, rect);
+        }
+    }
+
     fn write_to_png(&self, out: &mut Cursor<Vec<u8>>) -> Result<()> {
         use image::codecs::png::{CompressionType, FilterType, PngEncoder};
         // Adaptive filters: one fixed filter (Sub) encodes about 30% faster,
@@ -203,6 +217,21 @@ pub fn load_tile(store: &Store, key: &str, width: u32, height: u32) -> Result<Op
         Err(e) if is_not_found(&e) => Ok(None),
         result => result.and_then(|bytes| decode(bytes, width, height, color)).map(Some),
     }
+}
+/// Loads and fits a book's cached cover thumbnail to an exact `w × h` slot,
+/// falling back from an exact cached tile to the small or full cover cache.
+pub fn load_fitted(store: &Store, cover: &Cover, w: u32, h: u32) -> Option<CoverImage> {
+    let Cover::Ready(key) = cover else { return None };
+    let (w, h) = (w.max(1), h.max(1));
+    if let Ok(Some(img)) = load_tile(store, key, w, h) {
+        return Some(img);
+    }
+    let src = if w <= SMALL_WIDTH && h <= SMALL_HEIGHT {
+        load_small(store, key).ok()?
+    } else {
+        load(&store.cover_path(key), store.color_mode()).ok()?
+    };
+    Some(tile(&src, w, h))
 }
 /// Whether `size` gets tile thumbnails: larger than the small thumbnail,
 /// which decodes cheaply enough, and not the full size itself.

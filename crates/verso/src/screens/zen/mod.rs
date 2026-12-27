@@ -3,6 +3,7 @@
 pub mod battery;
 pub mod details;
 pub mod filesync;
+pub mod floatdict;
 pub mod highlights;
 pub mod launcher;
 pub mod networks;
@@ -12,6 +13,7 @@ pub mod plugins;
 pub mod rakuyomi;
 pub mod settings;
 pub mod setup;
+pub mod word_review;
 pub mod xray;
 
 use crate::geom::Rect;

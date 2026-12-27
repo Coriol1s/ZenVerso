@@ -246,6 +246,10 @@ pub struct Reader {
     stats_turn: Turn,
     /// The app shows something over this screen (`Screen::set_covered`).
     covered: bool,
+    /// On-book-open Word Review popup has already been checked for this open.
+    word_review_shown: bool,
+    /// Pending random headword for Word Review on-open popup.
+    word_review_random_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
 }
 /// Where the reader goes when it closes.
 #[derive(Default)]
@@ -455,6 +459,12 @@ enum Overlay {
     Install(Box<ModuleSheet>),
     /// Spoiler-free X-Ray character/term popup.
     XRay(Box<crate::screens::zen::xray::XRayPopup>),
+    /// FloatDict compact floating dictionary card.
+    FloatDict(Box<crate::screens::zen::floatdict::FloatDictCard>),
+    /// FloatDict configurable small selection menu.
+    FloatMenu(Box<crate::screens::zen::floatdict::FloatActionMenu>),
+    /// FloatDict on-book-open Word Review popup.
+    WordReview(Box<crate::screens::zen::floatdict::WordReviewPopup>),
     /// Closing the book failed to save: offers Try again and Leave anyway.
     SaveFailed(Box<SaveFailedOverlay>),
 }
@@ -592,6 +602,8 @@ impl Reader {
             stats_saved: Default::default(),
             stats_turn: Turn::Jump,
             covered: false,
+            word_review_shown: false,
+            word_review_random_rx: None,
         }
     }
     /// The book's saved reading speed and the average carried over from

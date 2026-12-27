@@ -24,6 +24,8 @@ pub enum Go {
     ZLibrary,
     AnnasArchive,
     XRay,
+    WordReview,
+    FloatDictSettings,
     FileSync,
     Manga,
     Bookends,
@@ -169,6 +171,8 @@ enum Hit {
     Row(usize),
     /// `ZenMenu::controls[i]`.
     Control(usize),
+    /// `ZenMenu::recent[i]` cover tile in the Launcher.
+    Recent(usize),
     Previous,
     Next,
     Handle,
@@ -176,6 +180,13 @@ enum Hit {
     More,
     /// The switch: brightness (false) or warmth.
     Side(bool),
+}
+
+struct RecentBook {
+    title: String,
+    author: String,
+    progress: u16,
+    cover: Option<crate::library::covers::CoverImage>,
 }
 
 pub(super) struct ZenMenu {
@@ -192,7 +203,7 @@ pub(super) struct ZenMenu {
     config: Config,
     /// Controls' buttons that this device has.
     controls: Vec<Do>,
-    recent: Vec<String>,
+    recent: Vec<RecentBook>,
     /// The book last opened and how far it is read.
     current: String,
     /// Lockdown leaves only Controls.
@@ -426,7 +437,9 @@ impl ZenMenu {
         if book.is_some() && !self.current.is_empty() {
             all.insert(0, heading(&self.current));
         }
-        all.extend(self.recent.iter().enumerate().map(|(i, title)| go(title, Go::Recent(i))));
+        if !self.config.launcher_book_covers {
+            all.extend(self.recent.iter().enumerate().map(|(i, b)| go(&b.title, Go::Recent(i))));
+        }
         all
     }
     fn pages(&self) -> usize {
@@ -473,8 +486,23 @@ impl TopDrawer {
         let current = home.as_ref().and_then(|h| h.resume()).map_or_else(String::new, |e| {
             format!("{} · {}%", e.book.metadata.title, (e.status.progress + 50) / 100)
         });
+        let thumb_w = t.mm(22.0).max(1) as u32;
+        let thumb_h = (thumb_w * 3 / 2).max(1);
+        let load_covers = config.launcher_book_covers;
         let recent = home.filter(|_| config.launcher_books).map_or_else(Vec::new, |home| {
-            home.recents(RECENT).iter().map(|e| e.book.metadata.title.clone()).collect()
+            home.recents(RECENT)
+                .iter()
+                .map(|e| RecentBook {
+                    title: e.book.metadata.title.clone(),
+                    author: e.book.metadata.authors.clone(),
+                    progress: ((e.status.progress + 50) / 100) as u16,
+                    cover: if load_covers {
+                        crate::library::covers::load_fitted(&store, &e.book.cover, thumb_w, thumb_h)
+                    } else {
+                        None
+                    },
+                })
+                .collect()
         });
         let first = config.look.launcher_first;
         let locked = crate::zen::lockdown().is_some_and(|l| l.settings);
@@ -615,6 +643,24 @@ impl TopDrawer {
                 y += h;
                 i += 1;
             }
+            if zen.sub.is_none() && zen.config.launcher_book_covers && !zen.recent.is_empty() {
+                let gap = t.mm(3.0);
+                let count = zen.recent.len() as i32;
+                let max_cover_w = t.mm(22.0);
+                let cell_w = ((area.w - (count - 1) * gap) / count).min(t.mm(30.0));
+                let cover_w = (cell_w - t.mm(2.0)).min(max_cover_w).max(t.mm(14.0));
+                let cover_h = cover_w * 3 / 2;
+                let label_h = t.mm(8.0);
+                let card_h = cover_h + t.mm(1.2) + label_h;
+                let total_w = count * cell_w + (count - 1) * gap;
+                let start_x = area.center().x - total_w / 2;
+                y += t.mm(2.0);
+                for idx in 0..zen.recent.len() {
+                    let x = start_x + idx as i32 * (cell_w + gap);
+                    zen.places.push((Hit::Recent(idx), Rect::new(x, y, cell_w, card_h)));
+                }
+                y += card_h + t.mm(1.5);
+            }
         } else {
             zen.items = zen.list(self.dark, self.book.as_ref());
             zen.page = zen.page.min(zen.pages() - 1);
@@ -739,6 +785,7 @@ impl TopDrawer {
                 *kept = on.or(*kept);
                 Some(DrawerEvent::Light(self.light_levels()))
             }
+            Hit::Recent(i) => Some(DrawerEvent::Zen(Go::Recent(i))),
             Hit::Row(i) if zen.items.get(i)?.heading => None,
             Hit::Row(i) => match zen.items.get(i)?.act {
                 Act::Do(event) => Some(event),
@@ -842,6 +889,45 @@ impl TopDrawer {
                     }
                     if row.ends {
                         cx.hline(r.bottom() - t.hairline, r.x, r.right(), t.hairline, INK3);
+                    }
+                }
+                if zen.tab == LAUNCHER && zen.sub.is_none() && zen.config.launcher_book_covers {
+                    for (i, book) in zen.recent.iter().enumerate() {
+                        let Some(card) = place(Hit::Recent(i)) else { continue };
+                        let pressed = zen.pressed == Some(Hit::Recent(i));
+                        let label_h = t.mm(8.0);
+                        let cover_h = (card.h - label_h - t.mm(1.2)).max(1);
+                        let cover_w = (cover_h * 2 / 3).min(card.w - t.mm(1.0)).max(1);
+                        let cover_r = Rect::new(card.center().x - cover_w / 2, card.y, cover_w, cover_h);
+                        if pressed {
+                            cx.canvas.fill_rounded_rect(card, t.radius, FILL);
+                            cx.hint(card, RefreshMode::Fast);
+                        }
+                        if let Some(img) = &book.cover {
+                            img.blit_fitted(cx.canvas, cover_r);
+                        } else {
+                            cx.canvas.fill_rounded_rect(cover_r, t.radius, PAPER);
+                            let inset = t.mm(1.4);
+                            let tr = Rect::new(cover_r.x + inset, cover_r.y + cover_r.h / 7, (cover_r.w - 2 * inset).max(1), cover_r.h / 2);
+                            cx.text.draw_lines(cx.canvas, &book.title, t.caption.weight(Weight::SemiBold), tr, HAlign::Center, 3);
+                            if !book.author.is_empty() {
+                                let ar = Rect::new(cover_r.x + inset, cover_r.bottom() - cover_r.h / 4, (cover_r.w - 2 * inset).max(1), cover_r.h / 5);
+                                cx.line(&book.author, t.caption.gray(INK2), ar, HAlign::Center);
+                            }
+                        }
+                        cx.canvas.stroke_rounded_rect(
+                            cover_r,
+                            t.radius,
+                            if pressed { (2 * t.border) as f32 } else { line },
+                            INK,
+                        );
+                        let title_r = Rect::new(card.x + 2, cover_r.bottom() + t.mm(0.8), card.w - 4, label_h);
+                        let sub = if book.progress > 0 {
+                            format!("{} · {}%", book.title, book.progress)
+                        } else {
+                            book.title.clone()
+                        };
+                        cx.text.draw_lines(cx.canvas, &sub, t.caption, title_r, HAlign::Center, 2);
                     }
                 }
             }

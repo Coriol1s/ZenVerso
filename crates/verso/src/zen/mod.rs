@@ -17,9 +17,11 @@ pub mod look;
 pub mod menu;
 pub mod network;
 pub mod plugins;
+pub mod floatdict;
 pub mod rakuyomi;
 pub mod sleep_screen;
 pub mod sources;
+pub mod word_review;
 pub mod xray;
 pub mod zlibrary;
 
@@ -51,6 +53,7 @@ pub enum Tab {
     AnnasArchive,
     KindleLibrary,
     XRay,
+    WordReview,
     FileSync,
     Manga,
     Highlights,
@@ -78,7 +81,7 @@ pub enum Tab {
     Custom(u8),
 }
 impl Tab {
-    pub const ALL: [Tab; 32] = [
+    pub const ALL: [Tab; 33] = [
         Tab::Home,
         Tab::Library,
         Tab::Books,
@@ -91,6 +94,7 @@ impl Tab {
         Tab::AnnasArchive,
         Tab::KindleLibrary,
         Tab::XRay,
+        Tab::WordReview,
         Tab::FileSync,
         Tab::Manga,
         Tab::Highlights,
@@ -126,6 +130,7 @@ impl Tab {
             Tab::AnnasArchive => "Anna's Archive",
             Tab::KindleLibrary => "Kindle Library",
             Tab::XRay => "X-Ray",
+            Tab::WordReview => "Word Review",
             Tab::FileSync => "FileSync",
             Tab::Manga => "Manga",
             Tab::Highlights => "Highlights",
@@ -163,6 +168,7 @@ impl Tab {
             Tab::AnnasArchive => Icon::Globe,
             Tab::KindleLibrary => Icon::Library,
             Tab::XRay => Icon::Search,
+            Tab::WordReview => Icon::Bookmark,
             Tab::FileSync => Icon::Transfer,
             Tab::Manga => Icon::Portrait,
             Tab::Highlights => Icon::Highlighter,
@@ -737,6 +743,9 @@ pub struct Config {
     pub launcher: Vec<Launch>,
     /// The Launcher lists the last books read.
     pub launcher_books: bool,
+    /// Show cover thumbnails for the last books read in the Launcher (ZenOS style).
+    #[serde(default)]
+    pub launcher_book_covers: bool,
     pub customs: Vec<Custom>,
     #[serde(deserialize_with = "known")]
     pub presets: Vec<Preset>,
@@ -794,6 +803,9 @@ pub struct Config {
     pub bookends: bookends::BookendsConfig,
     /// Native Customisable Sleep Screen overlays.
     pub sleep_screen: sleep_screen::SleepScreenConfig,
+    /// Native FloatDict floating dictionary & Word Review settings.
+    #[serde(default)]
+    pub floatdict: floatdict::FloatDictConfig,
     /// User-chosen icon overrides for any button/tab (`do_icon_key(Do)` -> `ICON_CHOICES` key).
     #[serde(default)]
     pub button_icons: BTreeMap<String, String>,
@@ -814,6 +826,7 @@ impl Default for Config {
                 .map(|t| Launch::Button(Do::View(t)))
                 .to_vec(),
             launcher_books: true,
+            launcher_book_covers: false,
             customs: Vec::new(),
             presets: Vec::new(),
             schedule: Schedule::default(),
@@ -852,6 +865,7 @@ impl Default for Config {
             import_offered: false,
             bookends: bookends::BookendsConfig::default(),
             sleep_screen: sleep_screen::SleepScreenConfig::default(),
+            floatdict: floatdict::FloatDictConfig::default(),
             button_icons: BTreeMap::new(),
         }
     }
@@ -1052,6 +1066,7 @@ impl Config {
         for p in &mut self.home {
             p.size = p.size.clamp(1, SIZES);
         }
+        self.floatdict.fix();
     }
     pub fn save(&self, store: &Store) {
         let mut fixed = self.clone();
@@ -1189,5 +1204,15 @@ mod tests {
         assert_eq!(loaded.tab_icon(Tab::ZLibrary), Tab::ZLibrary.icon());
         assert_eq!(loaded.drawer_tab_icon(0), DRAWER_TABS[0].1);
         assert!(matches!(loaded.launcher[0], Launch::Folder { icon: None, .. }));
+    }
+
+    #[test]
+    fn launcher_book_covers_defaults_off_and_persists() {
+        let mut c = Config::default();
+        assert!(!c.launcher_book_covers);
+        c.launcher_book_covers = true;
+        let json = serde_json::to_string(&c).unwrap();
+        let loaded: Config = serde_json::from_str(&json).unwrap();
+        assert!(loaded.launcher_book_covers);
     }
 }

@@ -491,12 +491,20 @@ impl App {
             crate::zen::plugins::NativePort::XRay => Go::XRay,
             crate::zen::plugins::NativePort::FileSync => Go::FileSync,
             crate::zen::plugins::NativePort::Rakuyomi => Go::Manga,
+            crate::zen::plugins::NativePort::FloatDict => Go::FloatDictSettings,
         };
         let action = match go {
             Go::Online => Action::Push(Box::new(zen::online::Online::new(t, bounds, store, waker))),
             Go::ZLibrary => Action::Push(Box::new(zen::online::Online::zlibrary(t, bounds, store, waker))),
             Go::AnnasArchive => Action::Push(Box::new(zen::online::Online::annas(t, bounds, store, waker))),
             Go::XRay => Action::Push(Box::new(zen::xray::XRayScreen::new(t, bounds, store, None))),
+            Go::WordReview => {
+                let book_id = crate::zen::xray::reading_position().map(|p| p.book_id);
+                Action::Push(Box::new(zen::word_review::WordReviewScreen::new(t, bounds, store, waker, book_id)))
+            }
+            Go::FloatDictSettings => {
+                Action::Push(Box::new(zen::settings::Settings::floatdict(t, bounds, store, waker)))
+            }
             Go::FileSync => Action::Push(Box::new(zen::filesync::FileSyncScreen::new(t, bounds, store, waker))),
             Go::Manga => Action::Push(Box::new(zen::rakuyomi::RakuyomiScreen::new(t, bounds, store, waker))),
             Go::Bookends => Action::Push(Box::new(zen::settings::Settings::bookends(t, bounds, store, waker))),
@@ -552,6 +560,7 @@ impl App {
             Do::View(Tab::ZLibrary) => self.drawer_go(Go::ZLibrary),
             Do::View(Tab::AnnasArchive) => self.drawer_go(Go::AnnasArchive),
             Do::View(Tab::XRay) => self.drawer_go(Go::XRay),
+            Do::View(Tab::WordReview) => self.drawer_go(Go::WordReview),
             Do::View(Tab::FileSync) => self.drawer_go(Go::FileSync),
             Do::View(Tab::Manga) => self.drawer_go(Go::Manga),
             Do::View(Tab::Highlights) => self.drawer_go(Go::Highlights),
@@ -587,6 +596,7 @@ impl App {
                         crate::zen::plugins::NativePort::XRay => Go::XRay,
                         crate::zen::plugins::NativePort::FileSync => Go::FileSync,
                         crate::zen::plugins::NativePort::Rakuyomi => Go::Manga,
+                        crate::zen::plugins::NativePort::FloatDict => Go::FloatDictSettings,
                     };
                     return self.drawer_go(go);
                 }

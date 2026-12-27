@@ -605,6 +605,155 @@ impl Reader {
                     None => {}
                 }
             }
+            Overlay::FloatDict(card) => {
+                use crate::screens::zen::floatdict::FloatDictEvent;
+                if let Some(event) = card.on_gesture(&g, cx) {
+                    cx.redraw();
+                    match event {
+                        FloatDictEvent::PickStyle => {
+                            let color = self.store.color_mode() == crate::gfx::ColorMode::Color32;
+                            card.pick_style(cx.theme, self.store.settings().highlight, color);
+                            return Action::None;
+                        }
+                        FloatDictEvent::SaveReview { word, context } => {
+                            self.save_word_for_review(&word, context.as_deref(), cx);
+                            return Action::None;
+                        }
+                        FloatDictEvent::OpenDictionaries => {
+                            return Action::Push(Box::new(crate::screens::dictionaries::Dictionaries::new(
+                                cx.theme,
+                                self.screen,
+                                self.store.clone(),
+                                self.worker.waker(),
+                                None,
+                            )));
+                        }
+                        FloatDictEvent::OpenWordReview => {
+                            self.overlay = Overlay::None;
+                            self.selection.clear();
+                            return Action::Push(Box::new(crate::screens::zen::word_review::WordReviewScreen::new(
+                                cx.theme,
+                                self.screen,
+                                self.store.clone(),
+                                self.worker.waker(),
+                                Some(self.id.clone()),
+                            )));
+                        }
+                        FloatDictEvent::OpenXRay(query) => {
+                            self.overlay = Overlay::None;
+                            if !self.try_xray_lookup(&query, cx) {
+                                cx.toast("No X-Ray match for this term", None);
+                            }
+                        }
+                        FloatDictEvent::Highlight => self.save_highlight(None, cx),
+                        FloatDictEvent::HighlightAs(mark) => self.save_highlight(Some(mark), cx),
+                        FloatDictEvent::Note => self.note_selection(cx),
+                        FloatDictEvent::SearchBook(query) => self.open_search(Some(&query), cx),
+                        FloatDictEvent::Extend => {
+                            self.selection.extend();
+                            self.extension = Some(annotations::ExtendBar::new(cx.theme, self.screen, cx.l10n, false));
+                            self.overlay = Overlay::None;
+                        }
+                        FloatDictEvent::Close => {
+                            self.overlay = Overlay::None;
+                            self.selection.clear();
+                        }
+                    }
+                    if !matches!(self.overlay, Overlay::FloatDict(_))
+                        && let Some(worker) = &self.dictionary
+                    {
+                        worker.cancel();
+                    }
+                }
+            }
+            Overlay::FloatMenu(menu) => {
+                use crate::screens::zen::floatdict::SmallMenuEvent;
+                if let Some(ev) = menu.on_gesture(&g) {
+                    cx.redraw();
+                    match ev {
+                        SmallMenuEvent::Highlight => self.save_highlight(None, cx),
+                        SmallMenuEvent::PickStyle => {
+                            let color = self.store.color_mode() == crate::gfx::ColorMode::Color32;
+                            menu.pick_style(cx.theme, self.store.settings().highlight, color);
+                        }
+                        SmallMenuEvent::HighlightAs(mark) => self.save_highlight(Some(mark), cx),
+                        SmallMenuEvent::AddNote => self.note_selection(cx),
+                        SmallMenuEvent::SaveReview => {
+                            if let Some(text) = self.selection.selected.as_ref().map(|s| s.text.clone()) {
+                                self.save_word_for_review(&text, None, cx);
+                            }
+                            self.overlay = Overlay::None;
+                            self.selection.clear();
+                        }
+                        SmallMenuEvent::Dictionary | SmallMenuEvent::Wikipedia | SmallMenuEvent::Translate => {
+                            let tab = match ev {
+                                SmallMenuEvent::Wikipedia => Tab::Wikipedia,
+                                SmallMenuEvent::Translate => Tab::Translate,
+                                _ => Tab::Dictionary,
+                            };
+                            if let Some(query) = self.selection.selected.as_ref().map(|s| s.text.clone()) {
+                                self.lookup(&query, tab, cx);
+                            }
+                        }
+                        SmallMenuEvent::SearchBook => {
+                            let query = self.selection.selected.as_ref().map(|s| s.text.clone());
+                            self.open_search(query.as_deref(), cx);
+                        }
+                        SmallMenuEvent::XRay => {
+                            let query = self.selection.selected.as_ref().map(|s| s.text.clone());
+                            self.overlay = Overlay::None;
+                            if let Some(q) = query
+                                && !self.try_xray_lookup(&q, cx)
+                            {
+                                cx.toast("No X-Ray match for this term", None);
+                            }
+                        }
+                        SmallMenuEvent::Extend => {
+                            self.selection.extend();
+                            self.extension = Some(annotations::ExtendBar::new(cx.theme, self.screen, cx.l10n, false));
+                            self.overlay = Overlay::None;
+                        }
+                        SmallMenuEvent::Dismiss => {
+                            self.overlay = Overlay::None;
+                            self.selection.clear();
+                        }
+                    }
+                } else if !matches!(g, Gesture::Move(_)) {
+                    cx.redraw();
+                }
+            }
+            Overlay::WordReview(popup) => {
+                use crate::screens::zen::floatdict::WordReviewPopupEvent;
+                if !matches!(g, Gesture::Move(_)) {
+                    cx.redraw();
+                }
+                match popup.on_gesture(&g) {
+                    Some(WordReviewPopupEvent::Close) => self.overlay = Overlay::None,
+                    Some(WordReviewPopupEvent::SeeDefinition(word)) => {
+                        self.overlay = Overlay::None;
+                        self.lookup(&word, Tab::Dictionary, cx);
+                    }
+                    Some(WordReviewPopupEvent::MarkMastered(uid)) => {
+                        let mut wr = crate::zen::word_review::WordReviewStore::load(&self.store);
+                        if wr.set_mastered(&uid, true) {
+                            wr.save(&self.store);
+                            cx.toast("Marked as mastered", Some(crate::gfx::Icon::Check));
+                        }
+                        self.overlay = Overlay::None;
+                    }
+                    Some(WordReviewPopupEvent::OpenWordReview) => {
+                        self.overlay = Overlay::None;
+                        return Action::Push(Box::new(crate::screens::zen::word_review::WordReviewScreen::new(
+                            cx.theme,
+                            self.screen,
+                            self.store.clone(),
+                            self.worker.waker(),
+                            Some(self.id.clone()),
+                        )));
+                    }
+                    None => {}
+                }
+            }
             Overlay::Install(sheet) => {
                 let before = sheet.visual_state();
                 let event = sheet.on_gesture(&g);

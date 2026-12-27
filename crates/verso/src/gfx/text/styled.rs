@@ -259,7 +259,6 @@ impl StyledPagination {
     }
 
     /// The bounded paragraph shaped for `paragraphs()[index]`.
-    #[cfg(test)]
     pub fn piece(&self, index: usize) -> StyledParagraph {
         let piece = &self.paragraphs[index];
         source(&self.blocks, piece.block).slice(piece.source_bytes.clone())

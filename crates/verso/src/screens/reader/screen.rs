@@ -215,6 +215,9 @@ impl Screen for Reader {
             Overlay::RemoveBookmark(confirm) => confirm.draw(cx),
             Overlay::Install(sheet) => sheet.draw(cx),
             Overlay::XRay(popup) => popup.draw(cx),
+            Overlay::FloatDict(card) => card.draw(cx),
+            Overlay::FloatMenu(menu) => menu.draw(cx),
+            Overlay::WordReview(popup) => popup.draw(cx),
             Overlay::End(sheet) => sheet.draw(cx),
             Overlay::SaveFailed(ov) => ov.prompt.draw(cx),
             Overlay::ImageViewer(_) => {}
@@ -268,6 +271,7 @@ impl Screen for Reader {
             Overlay::Search(view) => view.on_key(key, &mut self.search),
             Overlay::Highlights(view) => view.on_key(key),
             Overlay::Lookup(lookup) => lookup.on_key(key, cx.theme),
+            Overlay::FloatDict(card) => card.on_key(key, cx.theme),
             Overlay::Footnote(note) => note.on_key(key),
             _ => false,
         };
@@ -305,6 +309,7 @@ impl Screen for Reader {
             || self.annotations.pending
             || self.annotations.service.is_some() && !self.annotations.ready && self.annotations.load_error.is_none()
             || matches!(&self.overlay, Overlay::Lookup(lookup) if lookup.busy())
+            || matches!(&self.overlay, Overlay::FloatDict(card) if card.busy())
             || matches!(&self.overlay, Overlay::Search(_)) && self.search.running()
             || self.highlight_pending.is_some()
             || self.link_pending.is_some()
@@ -344,9 +349,14 @@ impl Screen for Reader {
     }
     fn has_idle_work(&self) -> bool {
         matches!(&self.overlay, Overlay::Lookup(lookup) if lookup.paginating())
+            || matches!(&self.overlay, Overlay::FloatDict(card) if card.paginating())
     }
     fn on_idle(&mut self, text: &mut crate::gfx::TextRenderer) -> bool {
-        if let Overlay::Lookup(lookup) = &mut self.overlay { lookup.on_idle(text) } else { false }
+        match &mut self.overlay {
+            Overlay::Lookup(lookup) => lookup.on_idle(text),
+            Overlay::FloatDict(card) => card.on_idle(text),
+            _ => false,
+        }
     }
     fn on_tick(&mut self, cx: &mut EventCx) -> Action {
         if let Overlay::Text(s) = &mut self.overlay {
@@ -394,6 +404,7 @@ impl Screen for Reader {
             self.dictionary_prepare_at = None;
             let selection = self.dictionary_selection(&self.store.book(&self.id));
             self.dictionary_service().prepare(selection);
+            self.maybe_show_word_review(cx);
         }
         if self.language.detect_at.is_some_and(|t| cx.now >= t) {
             self.language.detect_at = None;
@@ -443,6 +454,10 @@ impl Screen for Reader {
         if let Overlay::Lookup(lookup) = &mut self.overlay {
             lookup.receive(cx);
         }
+        if let Overlay::FloatDict(card) = &mut self.overlay {
+            card.on_background(cx);
+        }
+        self.poll_word_review_random(cx);
         let bookmarked = self.page_bookmarked();
         if self.annotations.drain(self.cache.generation, &self.worker, cx) {
             self.sync_annotated();
@@ -478,6 +493,14 @@ impl Screen for Reader {
     fn on_text_input(&mut self, input: &crate::platform::TextInput, cx: &mut EventCx) -> bool {
         match &mut self.overlay {
             Overlay::Lookup(lookup) => lookup.on_text_input(input, cx),
+            Overlay::FloatDict(card) => card.on_text_input(input, cx),
+            Overlay::WordReview(_) => {
+                if matches!(input, crate::platform::TextInput::Dismiss) {
+                    self.overlay = Overlay::None;
+                    cx.redraw();
+                }
+                true
+            }
             Overlay::Highlights(view) => {
                 let (consumed, event) = view.input(input);
                 if consumed {

@@ -107,6 +107,7 @@ pub enum NativePort {
     XRay,
     FileSync,
     Rakuyomi,
+    FloatDict,
 }
 
 /// Maps a KOReader plugin folder name, repo name, or menu ID to its native
@@ -141,6 +142,9 @@ pub fn native_route(raw: &str) -> Option<NativePort> {
     }
     if compact.contains("rakuyomi") {
         return Some(NativePort::Rakuyomi);
+    }
+    if compact.contains("floatdict") || compact.contains("floatingdict") {
+        return Some(NativePort::FloatDict);
     }
     None
 }
@@ -398,6 +402,8 @@ mod tests {
             ("koreader-xray-plugin", NativePort::XRay),
             ("filesync", NativePort::FileSync),
             ("rakuyomi", NativePort::Rakuyomi),
+            ("FloatDict.koplugin", NativePort::FloatDict),
+            ("Floating-Dictionary.koplugin", NativePort::FloatDict),
         ];
         for (name, expected) in cases {
             assert!(is_native_port(name), "should hide {name}");

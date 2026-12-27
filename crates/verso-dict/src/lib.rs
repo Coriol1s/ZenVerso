@@ -9,4 +9,4 @@ mod stardict;
 pub mod build;
 
 pub use index::{INDEX_FORMAT, Index, adopt, build_prebuilt, fold, query_fits, remove_cache};
-pub use stardict::{Info, basename, companion, is_gzip, sibling};
+pub use stardict::{Info, adjacent_headwords, basename, companion, is_gzip, random_headword, sibling};

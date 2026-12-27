@@ -27,8 +27,11 @@ impl Reader {
     pub(super) fn handle_cover(&self, t: &Theme) -> Option<Rect> {
         match &self.overlay {
             Overlay::Lookup(lookup) => Some(lookup.rect(t)),
+            Overlay::FloatDict(card) => Some(card.bounds(t)),
+            Overlay::FloatMenu(menu) => Some(menu.bounds(t)),
             Overlay::SelectionActions(bar) => Some(bar.bounds(t)),
             Overlay::XRay(popup) => Some(popup.rect()),
+            Overlay::WordReview(popup) => Some(popup.rect()),
             _ => None,
         }
     }
@@ -73,19 +76,137 @@ impl Reader {
             cx.toast(cx.l10n.t("reader-save-lookup-text-size-error"), None);
         }
     }
+    pub(super) fn has_xray_cache(&self) -> bool {
+        if cfg!(test) {
+            return false;
+        }
+        let pos = self.xray_position();
+        crate::zen::xray::load(&self.store, &pos.book_id, pos.book_path.as_deref()).is_some()
+    }
+    pub(super) fn save_word_for_review(&self, word: &str, context: Option<&str>, cx: &mut EventCx) {
+        let mut wr = crate::zen::word_review::WordReviewStore::load(&self.store);
+        let fallback_ctx = self.selection.selected.as_ref().and_then(|s| s.context.as_ref()).map(|c| c.text.as_str());
+        let ctx = context.or(fallback_ctx);
+        if wr
+            .record_word(
+                word,
+                ctx,
+                &self.id,
+                &self.metadata.title,
+                &self.metadata.authors,
+                crate::update::unix_now(),
+            )
+            .is_some()
+        {
+            wr.save(&self.store);
+            cx.toast(format!("Saved \"{word}\" for Word Review"), Some(crate::gfx::Icon::Check));
+        }
+    }
+    /// Triggers the FloatDict on-book-open Word Review card once per open.
+    pub(super) fn maybe_show_word_review(&mut self, cx: &mut EventCx) {
+        if cfg!(test) || self.word_review_shown || self.pdf.is_some() || !matches!(self.overlay, Overlay::None) {
+            return;
+        }
+        self.word_review_shown = true;
+        let fd = crate::zen::Config::load(&self.store).floatdict;
+        if !fd.enabled || !fd.word_review_on_open {
+            return;
+        }
+        let mut wr = crate::zen::word_review::WordReviewStore::load(&self.store);
+        if let Some(path) = self.book_path.as_deref()
+            && wr.import_koreader_sidecar(path, &self.id, &self.metadata.title, &self.metadata.authors) > 0
+        {
+            wr.save(&self.store);
+        }
+        let seed = crate::update::unix_now();
+        use crate::zen::floatdict::ReviewSource;
+        if fd.word_review_source != ReviewSource::Random
+            && let Some(entry) = wr.pick_weighted_for_book(&self.id, seed)
+        {
+            self.overlay = Overlay::WordReview(Box::new(crate::screens::zen::floatdict::WordReviewPopup::new(
+                cx.theme,
+                self.screen,
+                entry,
+            )));
+            cx.redraw();
+            return;
+        }
+        if fd.word_review_source != ReviewSource::OnlySaved {
+            let state = self.store.book(&self.id);
+            let selection = self.dictionary_selection(&state);
+            let rx = self.dictionary_service().random_word(selection, seed);
+            self.word_review_random_rx = Some(rx);
+        }
+    }
+    pub(super) fn poll_word_review_random(&mut self, cx: &mut EventCx) {
+        let Some(rx) = &self.word_review_random_rx else { return };
+        let Ok(picked) = rx.try_recv() else { return };
+        self.word_review_random_rx = None;
+        if !matches!(self.overlay, Overlay::None) {
+            return;
+        }
+        if let Some(word) = picked {
+            let entry = crate::zen::word_review::WordEntry {
+                key: crate::zen::word_review::normalize_key(&word),
+                word,
+                count: 1,
+                last_ts: crate::update::unix_now(),
+                context: None,
+                book_id: String::new(),
+                book_title: self.metadata.title.clone(),
+                book_author: self.metadata.authors.clone(),
+                mastered: false,
+            };
+            self.overlay = Overlay::WordReview(Box::new(crate::screens::zen::floatdict::WordReviewPopup::new(
+                cx.theme,
+                self.screen,
+                entry,
+            )));
+            cx.redraw();
+        }
+    }
     pub(in crate::screens) fn lookup(&mut self, query: &str, tab: Tab, cx: &mut EventCx) {
         self.dictionary_prepare_at = None;
         let service = self.dictionary_service().clone();
         let settings = self.store.settings();
-        // Without the word, the card takes its place at the bottom.
-        let word = if settings.dictionary_at_bottom { None } else { self.selected_rect() };
         let state = self.store.book(&self.id);
         let selection = self.dictionary_selection(&state);
         let languages = self.online_languages(&state, &settings);
         let tabs = Tabs::new(tab, self.store.online(), self.worker.waker(), languages, cx.l10n);
+        let context: Option<crate::dictionary::ContextWindow> =
+            self.selection.selected.as_ref().and_then(|s| s.context.as_ref()).map(Into::into);
+        let context_text = context.as_ref().map(|c| c.text.clone());
+
+        if !cfg!(test) {
+            let fd = crate::zen::Config::load(&self.store).floatdict;
+            if fd.enabled {
+                let word_rect = self.selected_rect();
+                let has_xray = self.has_xray_cache();
+                let card = crate::screens::zen::floatdict::FloatDictCard::new(
+                    query,
+                    context,
+                    context_text,
+                    service,
+                    self.store.clone(),
+                    fd,
+                    cx.theme,
+                    self.screen,
+                    word_rect,
+                    selection,
+                    tabs,
+                    &settings.keyboard_layouts,
+                    has_xray,
+                    cx.l10n,
+                );
+                self.overlay = Overlay::FloatDict(Box::new(card));
+                cx.redraw();
+                return;
+            }
+        }
+
+        // Without the word, the card takes its place at the bottom.
+        let word = if settings.dictionary_at_bottom { None } else { self.selected_rect() };
         let offer = self.store.updates().offer("wordforms-ru");
-        // A long-pressed word (not a drag) comes with the units around it.
-        let context = self.selection.selected.as_ref().and_then(|s| s.context.as_ref()).map(Into::into);
         let mut lookup =
             Lookup::in_context(query, context, service, cx.theme, self.screen, word, selection, tabs, cx.l10n)
                 .with_keyboard_layouts(&settings.keyboard_layouts, cx.theme)
@@ -171,13 +292,19 @@ impl Reader {
             if self.selection.extending {
                 return;
             }
-            if text.split_whitespace().count() <= 3
+            let word_count = text.split_whitespace().count();
+            // FloatDict Smart Highlight: turn any 2+ word selection into an instant highlight.
+            if !cfg!(test) && word_count >= 2 && crate::zen::Config::load(&self.store).floatdict.smart_highlight {
+                self.save_highlight(None, cx);
+                return;
+            }
+            if word_count <= 3
                 && text.trim().chars().count() <= LONGEST_WORD
                 && self.try_xray_lookup(&text, cx)
             {
                 return;
             }
-            if text.split_whitespace().count() == 1 && text.trim().chars().count() <= LONGEST_WORD {
+            if word_count == 1 && text.trim().chars().count() <= LONGEST_WORD {
                 self.lookup(&text, Tab::Dictionary, cx);
             } else {
                 self.open_passage_actions(cx);
@@ -188,6 +315,23 @@ impl Reader {
     /// rectangles are unknown.
     pub(super) fn open_passage_actions(&mut self, cx: &mut EventCx) {
         let passage = self.selected_rect().unwrap_or_else(|| Rect::centered(self.screen.center(), 0, 0));
+        if !cfg!(test) {
+            let fd = crate::zen::Config::load(&self.store).floatdict;
+            if fd.enabled && fd.small_menu_enabled && !fd.small_menu_buttons.is_empty() {
+                let menu = crate::screens::zen::floatdict::FloatActionMenu::standalone(
+                    cx.theme,
+                    self.screen,
+                    passage,
+                    &fd.small_menu_buttons,
+                    fd.border_thickness,
+                    fd.border_gray(),
+                    self.has_xray_cache(),
+                );
+                self.overlay = Overlay::FloatMenu(Box::new(menu));
+                cx.redraw();
+                return;
+            }
+        }
         let text = self.selection.selected.as_ref().map_or("", |s| s.text.as_str());
         let bar = SelectionActions::new(cx.theme, self.screen, passage, text, cx.l10n);
         self.overlay = Overlay::SelectionActions(Box::new(bar));

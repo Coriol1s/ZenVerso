@@ -23,10 +23,12 @@ mod translate;
 mod wikipedia;
 
 pub use content::LookupEvent;
-pub(crate) use content::styled_blocks;
+pub(crate) use content::{content as dictionary_content, plain as plain_block, styled_blocks};
 pub use passage_bar::{SelectionAction, SelectionActions};
 pub use size_row::{SizeRow, TextSize};
+pub(crate) use style_picker::{Picked, StylePicker};
 pub use style_picker::style_icon;
+pub(crate) use tabs::Replies;
 pub use tabs::{Languages, Tab, Tabs};
 
 use crate::{
@@ -58,8 +60,7 @@ use content::{Choosing, Snapshot, Visit, WordPress, one_line};
 use picker::{DictionaryPicker, PickerEvent};
 use pickers::{Chooser, Chosen, DropDown};
 use std::rc::Rc;
-use style_picker::{Picked, StylePicker};
-use tabs::{Replies, too_long};
+use tabs::too_long;
 use verso_update::check::Module;
 use wikipedia::Wikipedia;
 

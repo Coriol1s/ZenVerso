@@ -28,12 +28,13 @@ enum Set {
     /// A folder in the Launcher.
     Folder(usize),
 }
-/// Any button, tab, top-drawer tab, or launcher folder whose icon can be customized.
+/// Any button, tab, top-drawer tab, launcher folder, or FloatDict action whose icon can be customized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum IconSlot {
     Button(Do),
     DrawerTab(usize),
     Folder(usize),
+    FloatAction(crate::zen::floatdict::FloatAction),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Place {
@@ -55,6 +56,13 @@ enum Place {
     KindleLib,
     Reader,
     Bookends,
+    FloatDict,
+    FloatDictAppearance,
+    FloatDictMenu,
+    FloatDictButtons,
+    FloatDictButtonEdit(crate::zen::floatdict::FloatAction),
+    FloatDictSmallMenu,
+    FloatDictReview,
     Themes,
     Interface,
     Tabs,
@@ -79,7 +87,7 @@ enum Place {
 }
 impl Place {
     /// Those Search looks through.
-    const SEARCHED: [Place; 24] = [
+    const SEARCHED: [Place; 27] = [
         Place::Goals,
         Place::Status,
         Place::Layout,
@@ -96,6 +104,9 @@ impl Place {
         Place::Badges,
         Place::Reader,
         Place::Bookends,
+        Place::FloatDict,
+        Place::FloatDictAppearance,
+        Place::FloatDictReview,
         Place::Themes,
         Place::Interface,
         Place::Tabs,
@@ -124,6 +135,13 @@ impl Place {
             Place::Badges => "Badges",
             Place::Reader => "Reader",
             Place::Bookends => "Bookends overlays",
+            Place::FloatDict => "Floating Dictionary",
+            Place::FloatDictAppearance => "FloatDict appearance",
+            Place::FloatDictMenu => "Buttons & context menu",
+            Place::FloatDictButtons => "Buttons shown in preview",
+            Place::FloatDictButtonEdit(_) => "Button options",
+            Place::FloatDictSmallMenu => "Small menu buttons",
+            Place::FloatDictReview => "Word Review settings",
             Place::Themes => "Reader themes",
             Place::Interface => "Interface",
             Place::Tabs => "Tab bar",
@@ -164,6 +182,7 @@ enum Name {
     BookendsLine(usize),
     SleepNote,
     SleepFolder,
+    FloatActionLabel(crate::zen::floatdict::FloatAction),
 }
 #[derive(Clone)]
 enum Act {
@@ -179,6 +198,7 @@ enum Act {
     Ask(Name),
     DropCollection(String),
     ClearKindleCache,
+    ClearFloatDictHistory,
     DownloadPokedex,
     Open(Do),
     Setup,
@@ -324,6 +344,13 @@ impl Settings {
         this.show(t, true);
         this
     }
+    pub fn floatdict(t: &Theme, screen: Rect, store: Store, waker: Waker) -> Self {
+        let mut this = Self::new(t, screen, store, waker);
+        this.path.push(Place::Reader);
+        this.path.push(Place::FloatDict);
+        this.show(t, true);
+        this
+    }
     pub fn sleep_screen(t: &Theme, screen: Rect, store: Store, waker: Waker) -> Self {
         let mut this = Self::new(t, screen, store, waker);
         this.path.push(Place::General);
@@ -350,6 +377,8 @@ impl Settings {
                     Some(Launch::Folder { title, .. }) => format!("Icon: {title}"),
                     _ => place.title().to_owned(),
                 },
+                Place::PickIcon(IconSlot::FloatAction(a)) => format!("Icon: {}", a.label()),
+                Place::FloatDictButtonEdit(a) => a.label().to_owned(),
                 _ => place.title().to_owned(),
             };
             self.page = Page::new(t, self.screen, &heading, reserved);
@@ -615,6 +644,23 @@ impl Settings {
                 page("Text", "Font, size and spacing", PageId::Text),
                 page("Page layout", "Margins, header and footer", PageId::PageLayout),
                 go(
+                    "Floating Dictionary",
+                    &if c.floatdict.enabled {
+                        format!("On · {} style", c.floatdict.style.label())
+                    } else {
+                        "Off".to_owned()
+                    },
+                    Icon::BookOpen,
+                    Place::FloatDict,
+                ),
+                entry(
+                    Row::new("Word Review & Flashcards")
+                        .sub("Per-book saved vocabulary & study cards")
+                        .icon(Icon::Bookmark)
+                        .chevron(),
+                    Act::Open(Do::View(Tab::WordReview)),
+                ),
+                go(
                     "Bookends overlays",
                     if c.bookends.enabled { "On · custom tokens, icons and progress bars" } else { "Off" },
                     Icon::Layout,
@@ -642,6 +688,277 @@ impl Settings {
                 page("Progress sync", "", PageId::ProgressSync),
                 page("More reading settings", "", PageId::Reading),
             ],
+            Place::FloatDict => {
+                let f = &c.floatdict;
+                let hist_n = crate::zen::floatdict::LookupHistory::load(&self.store).words.len();
+                let wr_n = crate::zen::word_review::WordReviewStore::load(&self.store).entries.len();
+                vec![
+                    toggle(
+                        "Enable Floating Dictionary",
+                        "Compact floating lookup card with cascade navigation & Word Review",
+                        f.enabled,
+                        |c| c.floatdict.enabled = !c.floatdict.enabled,
+                    ),
+                    entry(
+                        Row::new("Word Review & Flashcards")
+                            .sub(format!("{wr_n} saved word{}", if wr_n == 1 { "" } else { "s" }))
+                            .icon(Icon::Bookmark)
+                            .chevron(),
+                        Act::Open(Do::View(Tab::WordReview)),
+                    ),
+                    go(
+                        "Appearance",
+                        &format!("{} · {}% height · {} pt", f.style.label(), f.card_height_pct, f.font_size_pt),
+                        Icon::Layout,
+                        Place::FloatDictAppearance,
+                    ),
+                    go(
+                        "Buttons & context menu",
+                        if f.smart_highlight { "Smart Highlight on" } else { "Preview buttons, small menu & Smart Highlight" },
+                        Icon::ZenControls,
+                        Place::FloatDictMenu,
+                    ),
+                    go(
+                        "Word Review settings",
+                        if f.word_review_on_open { f.word_review_source.label() } else { "Popup on open off" },
+                        Icon::BookOpen,
+                        Place::FloatDictReview,
+                    ),
+                    page("Dictionaries", "Order, sets & StarDict packs (native in-process FastDict)", PageId::Lookup),
+                    entry(
+                        Row::new("Clear lookup history")
+                            .sub(format!("{hist_n} recent lookup{}", if hist_n == 1 { "" } else { "s" }))
+                            .icon(Icon::Refresh),
+                        Act::ClearFloatDictHistory,
+                    ),
+                ]
+            }
+            Place::FloatDictAppearance => {
+                use crate::zen::floatdict::PopupStyle;
+                let f = &c.floatdict;
+                let next_style = f.style.next();
+                let next_pos = f.position.toggle();
+                let mut rows = vec![entry(
+                    Row::new("Popup style")
+                        .sub("Classic, Kobo, Kobo Compact, or Kindle")
+                        .value(f.style.label()),
+                    Act::Edit(edit(move |c| c.floatdict.style = next_style)),
+                )];
+                if f.style == PopupStyle::Kindle {
+                    rows.push(toggle("Kindle tab icons", "Show icon-only tabs in Kindle footer", f.kindle_tab_icons, |c| {
+                        c.floatdict.kindle_tab_icons = !c.floatdict.kindle_tab_icons;
+                    }));
+                    rows.push(number(
+                        "Kindle top bar height",
+                        "24 to 90",
+                        f.kindle_top_bar_h.to_string(),
+                        |c, by| {
+                            c.floatdict.kindle_top_bar_h =
+                                (i32::from(c.floatdict.kindle_top_bar_h) + by * 2).clamp(24, 90) as u8;
+                        },
+                    ));
+                    rows.push(number(
+                        "Kindle bottom bar height",
+                        "26 to 96",
+                        f.kindle_bottom_bar_h.to_string(),
+                        |c, by| {
+                            c.floatdict.kindle_bottom_bar_h =
+                                (i32::from(c.floatdict.kindle_bottom_bar_h) + by * 2).clamp(26, 96) as u8;
+                        },
+                    ));
+                }
+                let pos_sub = if f.style == PopupStyle::Kindle {
+                    "Kindle style always anchors to screen edge"
+                } else {
+                    "Near word hugs the selection; Screen edge pins to top/bottom"
+                };
+                rows.push(entry(
+                    Row::new("Popup position").sub(pos_sub).value(f.effective_position().label()),
+                    Act::Edit(edit(move |c| c.floatdict.position = next_pos)),
+                ));
+                rows.push(number(
+                    "Card height",
+                    "20% to 100% of screen (Close button appears at 85%+)",
+                    format!("{}%", f.card_height_pct),
+                    |c, by| {
+                        c.floatdict.card_height_pct =
+                            (i32::from(c.floatdict.card_height_pct) + by * 5).clamp(20, 100) as u8;
+                    },
+                ));
+                rows.push(number(
+                    "Popup font size",
+                    "12 to 44 pt",
+                    format!("{} pt", f.font_size_pt),
+                    |c, by| c.floatdict.step_font_size(by as isize),
+                ));
+                rows.push(number(
+                    "Border thickness",
+                    "0 to 10 px",
+                    format!("{} px", f.border_thickness),
+                    |c, by| {
+                        c.floatdict.border_thickness =
+                            (i32::from(c.floatdict.border_thickness) + by).clamp(0, 10) as u8;
+                    },
+                ));
+                rows.push(number(
+                    "Border darkness",
+                    "0% (white) to 100% (black)",
+                    format!("{}%", f.border_darkness_pct),
+                    |c, by| {
+                        c.floatdict.border_darkness_pct =
+                            (i32::from(c.floatdict.border_darkness_pct) + by * 10).clamp(0, 100) as u8;
+                    },
+                ));
+                rows
+            }
+            Place::FloatDictMenu => {
+                let f = &c.floatdict;
+                vec![
+                    go(
+                        "Buttons shown in preview",
+                        &format!("{} active · reorder, rename & change icons", f.visible_actions().len()),
+                        Icon::ZenControls,
+                        Place::FloatDictButtons,
+                    ),
+                    toggle(
+                        "Enable small selection menu",
+                        "Compact Highlight / Note / Save bar next to selections (disabled at 60%+ card height)",
+                        f.small_menu_enabled,
+                        |c| c.floatdict.small_menu_enabled = !c.floatdict.small_menu_enabled,
+                    ),
+                    go(
+                        "Small menu buttons",
+                        &format!("{} of {} active", f.small_menu_buttons.len(), crate::zen::floatdict::SMALL_MENU_MAX_BUTTONS),
+                        Icon::List,
+                        Place::FloatDictSmallMenu,
+                    ),
+                    toggle(
+                        "Smart Highlight",
+                        "Turn any 2+ word selection into an instant highlight with no popup",
+                        f.smart_highlight,
+                        |c| c.floatdict.smart_highlight = !c.floatdict.smart_highlight,
+                    ),
+                ]
+            }
+            Place::FloatDictButtons => {
+                let order = c.floatdict.action_order.clone();
+                let n = order.len();
+                order
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, a)| {
+                        let shown = c.floatdict.is_action_visible(a);
+                        let lbl = c.floatdict.action_label(a);
+                        let sub = if shown {
+                            format!("Shown as \"{lbl}\" · tap to rename or change icon, circle to hide")
+                        } else {
+                            "Hidden · circle to show, tap to customize".to_owned()
+                        };
+                        let row = Row::new(a.label()).sub(sub).icon(c.floatdict.action_icon(a));
+                        let toggle_vis = edit(move |c| c.floatdict.toggle_action(a));
+                        let mut e = listed(
+                            row,
+                            Act::Go(Place::FloatDictButtonEdit(a)),
+                            i,
+                            n,
+                            |c, i, by| swap(&mut c.floatdict.action_order, i, by),
+                            toggle_vis,
+                        );
+                        if !shown {
+                            e.row = e.row.rank(None);
+                        }
+                        e
+                    })
+                    .collect()
+            }
+            Place::FloatDictButtonEdit(a) => {
+                let f = &c.floatdict;
+                let shown = f.is_action_visible(a);
+                let lbl = f.action_label(a);
+                vec![
+                    toggle("Show in preview card", "", shown, move |c| c.floatdict.toggle_action(a)),
+                    entry(
+                        Row::new("Button label")
+                            .sub("Leave empty to restore default")
+                            .value(lbl.to_owned())
+                            .icon(Icon::Pencil)
+                            .chevron(),
+                        Act::Ask(Name::FloatActionLabel(a)),
+                    ),
+                    go(
+                        "Button icon",
+                        if f.action_icon_key(a).is_some() { "Custom icon" } else { "Default icon" },
+                        f.action_icon(a),
+                        Place::PickIcon(IconSlot::FloatAction(a)),
+                    ),
+                    entry(
+                        Row::new("Reset label & icon").icon(Icon::Refresh),
+                        Act::Edit(edit(move |c| {
+                            c.floatdict.set_action_label(a, None);
+                            c.floatdict.set_action_icon(a, None);
+                        })),
+                    ),
+                ]
+            }
+            Place::FloatDictSmallMenu => {
+                use crate::zen::floatdict::{SMALL_MENU_MAX_BUTTONS, SmallAction};
+                let active = c.floatdict.small_menu_buttons.clone();
+                let n = active.len();
+                let mut rows = Vec::new();
+                for (i, a) in active.iter().copied().enumerate() {
+                    let drop = edit(move |c| c.floatdict.small_menu_buttons.retain(|x| *x != a));
+                    let row = Row::new(a.label()).sub("Active · circle to remove").icon(a.icon());
+                    rows.push(listed(
+                        row,
+                        Act::Edit(drop.clone()),
+                        i,
+                        n,
+                        |c, i, by| swap(&mut c.floatdict.small_menu_buttons, i, by),
+                        drop,
+                    ));
+                }
+                for a in SmallAction::ALL.into_iter().filter(|a| !active.contains(a)) {
+                    let add = edit(move |c| {
+                        if !c.floatdict.small_menu_buttons.contains(&a)
+                            && c.floatdict.small_menu_buttons.len() < SMALL_MENU_MAX_BUTTONS
+                        {
+                            c.floatdict.small_menu_buttons.push(a);
+                        }
+                    });
+                    let sub = if active.len() >= SMALL_MENU_MAX_BUTTONS {
+                        format!("Off (max {SMALL_MENU_MAX_BUTTONS} buttons)")
+                    } else {
+                        "Off · tap to add".to_owned()
+                    };
+                    let row = Row::new(a.label()).sub(sub).icon(a.icon()).rank(None);
+                    rows.push(Entry { lead: Some(add.clone()), ..entry(row, Act::Edit(add)) });
+                }
+                rows
+            }
+            Place::FloatDictReview => {
+                let f = &c.floatdict;
+                let next_src = f.word_review_source.next();
+                vec![
+                    toggle(
+                        "Review card on book open",
+                        "Show one saved or random word when opening a book",
+                        f.word_review_on_open,
+                        |c| c.floatdict.word_review_on_open = !c.floatdict.word_review_on_open,
+                    ),
+                    entry(
+                        Row::new("Review word source")
+                            .sub("Only saved words shows nothing on books without saved words")
+                            .value(f.word_review_source.label()),
+                        Act::Edit(edit(move |c| c.floatdict.word_review_source = next_src)),
+                    ),
+                    toggle(
+                        "Auto-save looked-up words",
+                        "Automatically add every successful dictionary lookup to Word Review",
+                        f.auto_save_lookups,
+                        |c| c.floatdict.auto_save_lookups = !c.floatdict.auto_save_lookups,
+                    ),
+                ]
+            }
             Place::Bookends => {
                 use crate::zen::bookends::{self, PRESETS};
                 let b = &c.bookends;
@@ -900,6 +1217,7 @@ impl Settings {
                         };
                         (Icon::Folder, key)
                     }
+                    IconSlot::FloatAction(a) => (a.default_icon(), c.floatdict.action_icon_key(a).map(str::to_owned)),
                 };
                 let set_icon = move |key: Option<&'static str>| {
                     edit(move |c: &mut Config| match slot {
@@ -910,6 +1228,7 @@ impl Settings {
                                 *icon = key.map(str::to_owned);
                             }
                         }
+                        IconSlot::FloatAction(a) => c.floatdict.set_action_icon(a, key),
                     })
                 };
                 let is_default = current_key.is_none()
@@ -1170,6 +1489,12 @@ impl Settings {
             rows.push(entry(Row::new("Add a folder").icon(Icon::FolderPlus).chevron(), Act::Ask(Name::Folder)));
             rows.push(entry(Row::new("Add a new row").sub("With a title over it, or a space for none").icon(Icon::List).chevron(), Act::Ask(Name::Break)));
             rows.push(toggle("Books read last", "Under the buttons", c.launcher_books, |c| c.launcher_books = !c.launcher_books));
+            rows.push(toggle(
+                "Book covers",
+                "Show cover thumbnails for Books read last (ZenOS style)",
+                c.launcher_book_covers,
+                |c| c.launcher_book_covers = !c.launcher_book_covers,
+            ));
             let n = c.launcher.len();
             for (i, launch) in c.launcher.iter().enumerate() {
                 let (row, act) = match launch {
@@ -1339,6 +1664,9 @@ impl Settings {
                 if name == Name::SleepFolder {
                     self.field.edit(&TextInput::Insert(self.config.sleep_screen.custom_folder.clone()));
                 }
+                if let Name::FloatActionLabel(a) = name {
+                    self.field.edit(&TextInput::Insert(self.config.floatdict.action_label(a).to_string()));
+                }
                 self.keyboard.set_submit("Save");
                 self.asking = Some(name);
                 self.show(t, true);
@@ -1354,6 +1682,11 @@ impl Settings {
                 Ok(n) => cx.toast(format!("Cleared {n} cached Kindle files"), Some(Icon::Check)),
                 Err(e) => cx.toast(format!("Couldn't clear cache: {e:#}"), None),
             },
+            Act::ClearFloatDictHistory => {
+                crate::zen::floatdict::LookupHistory::clear(&store);
+                self.show(t, false);
+                cx.toast("Cleared lookup history", Some(Icon::Check));
+            }
             Act::DownloadPokedex => {
                 if self.pokedex_job.is_some() {
                     cx.toast("Pokédex download already in progress…", None);
@@ -1416,6 +1749,7 @@ impl Settings {
                             custom.title = text;
                         }
                     }
+                    Name::FloatActionLabel(a) => c.floatdict.set_action_label(a, Some(&text)),
                     Name::Collection => {}
                 });
             }
@@ -1508,7 +1842,10 @@ impl Screen for Settings {
         }
         let text = self.field.value().trim().to_owned();
         match self.asking {
-            Some(name) if !text.is_empty() || matches!(name, Name::Break | Name::StatusText | Name::SleepNote) => {
+            Some(name)
+                if !text.is_empty()
+                    || matches!(name, Name::Break | Name::StatusText | Name::SleepNote | Name::FloatActionLabel(_)) =>
+            {
                 self.named(name, text, cx)
             }
             Some(_) => {}

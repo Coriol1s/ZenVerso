@@ -187,6 +187,19 @@ enum Command {
         dictionary: String,
         done: Option<mpsc::Sender<Result<String, DeleteError>>>,
     },
+    Adjacent {
+        dictionary: String,
+        query: String,
+        step: isize,
+        done: mpsc::Sender<Option<String>>,
+        waker: Waker,
+    },
+    RandomWord {
+        selection: Selection,
+        seed: u64,
+        done: mpsc::Sender<Option<String>>,
+        waker: Waker,
+    },
     Rescan,
     Flush(mpsc::Sender<Result<(), String>>),
     Stop,
@@ -845,6 +858,53 @@ impl Service {
                                 let _ = done.send(result);
                             }
                         }
+                        Command::Adjacent { dictionary, query, step, done, waker } => {
+                            let mut found = None;
+                            if inner.ensure_catalog(false, &alive) {
+                                let target = inner
+                                    .catalog
+                                    .dictionaries
+                                    .iter()
+                                    .find(|d| !dictionary.is_empty() && d.id == dictionary)
+                                    .or_else(|| {
+                                        inner.catalog.dictionaries.iter().find(|d| !d.disabled && d.error.is_none())
+                                    });
+                                if let Some(dict) = target
+                                    && let Ok((prev, next)) = verso_dict::adjacent_headwords(&dict.path, &query)
+                                {
+                                    found = if step < 0 { prev } else { next };
+                                }
+                            }
+                            let _ = done.send(found);
+                            waker.wake();
+                        }
+                        Command::RandomWord { selection, seed, done, waker } => {
+                            let mut found = None;
+                            if inner.ensure_catalog(false, &alive) {
+                                let set = inner.preferences.choose(&selection, "").id.clone();
+                                inner.apply_set(&set);
+                                let enabled: Vec<_> = inner
+                                    .catalog
+                                    .dictionaries
+                                    .iter()
+                                    .filter(|d| !d.disabled && d.error.is_none())
+                                    .collect();
+                                if !enabled.is_empty() {
+                                    let start = (seed as usize) % enabled.len();
+                                    for offset in 0..enabled.len() {
+                                        let dict = enabled[(start + offset) % enabled.len()];
+                                        if let Ok(Some(word)) =
+                                            verso_dict::random_headword(&dict.path, seed.wrapping_add(offset as u64))
+                                        {
+                                            found = Some(word);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            let _ = done.send(found);
+                            waker.wake();
+                        }
                         Command::Flush(done) => {
                             let _ = done.send(inner.retry_save());
                         }
@@ -1167,6 +1227,31 @@ impl Worker {
         self.looked_up.store(true, Ordering::Relaxed);
         let ticket = self.service.sent.load(Ordering::Relaxed);
         let _ = self.service.tx.send(Command::Prepare { ticket, selection });
+    }
+    /// Finds the adjacent StarDict headword (`step < 0` previous, `step > 0`
+    /// next) on the dictionary thread and wakes the UI when ready.
+    pub fn adjacent(&self, dictionary: String, query: String, step: isize) -> mpsc::Receiver<Option<String>> {
+        let (tx, rx) = mpsc::channel();
+        self.service.send(Command::Adjacent {
+            dictionary,
+            query,
+            step,
+            done: tx,
+            waker: self.mailbox.waker.clone(),
+        });
+        rx
+    }
+    /// Picks a random headword from an enabled dictionary in `selection` on
+    /// the dictionary thread and wakes the UI when ready.
+    pub fn random_word(&self, selection: Selection, seed: u64) -> mpsc::Receiver<Option<String>> {
+        let (tx, rx) = mpsc::channel();
+        self.service.send(Command::RandomWord {
+            selection,
+            seed,
+            done: tx,
+            waker: self.mailbox.waker.clone(),
+        });
+        rx
     }
     pub fn receive(&self) -> Option<Reply> {
         self.mailbox.result.lock().unwrap().take().filter(|r| r.id == self.mailbox.latest.load(Ordering::Relaxed))

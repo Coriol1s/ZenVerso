@@ -28,7 +28,7 @@ fn span_style(style: Style) -> SpanStyle {
 
 /// Unstyled text. Status and provenance lines are `inert`: touches never
 /// look up their words.
-pub(super) fn plain(text: String, base: TextStyle, inert: bool) -> StyledBlock {
+pub(crate) fn plain(text: String, base: TextStyle, inert: bool) -> StyledBlock {
     StyledBlock::Paragraph(StyledParagraph {
         text,
         spans: Vec::new(),
@@ -86,7 +86,7 @@ fn notice_text(notice: Notice, l10n: L10n) -> Cow<'static, str> {
 }
 
 /// All visible content shares one pagination, including provenance and errors.
-pub(super) fn content(
+pub(crate) fn content(
     state: &State,
     pending: bool,
     long: bool,

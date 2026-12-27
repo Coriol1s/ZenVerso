@@ -47,12 +47,15 @@ Paths below start at `crates/verso/src/` unless they begin with `dist/`, `script
 | `xray.rs` | `xray_cache.json` (`schema_version: "1.0"`, compatible with `ultimatejimmy/xray.koplugin`) reader/writer and live reading-position spoiler filter |
 | `filesync.rs` | Embedded Rust HTTP/1.1 wireless file manager (`FileSyncServer`) for `/mnt/us` with sleep inhibition, firewall management, and hard-coded `PROTECTED_PREFIXES` path guardrails |
 | `rakuyomi.rs` | Native manga catalog client (`zen-rakuyomi.json`, MangaDex API v5 + optional Suwayomi) and CBZ chapter packer (`ComicInfo.xml` RTL metadata) opening straight in Verso's comic reader |
+| `floatdict.rs` | Native Floating Dictionary config (`FloatDictConfig`: 4 popup styles, Near-word/Screen-edge anchor, height/font/border, preview buttons & custom icons/labels, 5-button Small Selection Menu, Smart Highlight, Word Review settings) and persistent `LookupHistory` (`zen-floatdict-history.json`) |
+| `word_review.rs` | Per-book and global vocabulary store (`word-review.json`), `1 + ln(count)` weighted pick excluding mastered words, and one-way importer for KOReader `<book>.sdr/wordreview_history.lua` |
 
 ### Screens: `screens/zen/`
 
-`settings.rs` (the settings window: every place is a `Place`, `rows()` builds its list, including `Bookends`, `SleepScreen` and `KindleLib`),
-`networks.rs`, `details.rs`, `battery.rs`, `launcher.rs`, `online.rs` (`All | Z-Library | Anna's | Catalogs` tabs plus standalone Z-Library / Anna's entry points), `highlights.rs`, `plugins.rs`,
+`settings.rs` (the settings window: every place is a `Place`, `rows()` builds its list, including `Bookends`, `SleepScreen`, `KindleLib`, `ButtonIcons`, and `FloatDict*`),
+`networks.rs`, `details.rs`, `battery.rs`, `launcher.rs` (with optional ZenOS recent-book cover strip via `launcher_book_covers`), `online.rs` (`All | Z-Library | Anna's | Catalogs` tabs plus standalone Z-Library detail card / Anna's entry points), `highlights.rs`, `plugins.rs`,
 `xray.rs` (`XRayPopup` + `XRayScreen`), `filesync.rs` (`FileSyncScreen` with IP + QR code + live log), `rakuyomi.rs` (`RakuyomiScreen` with auto-open on download),
+`floatdict.rs` (`FloatDictCard`, `FloatActionMenu`, `WordReviewPopup`), `word_review.rs` (`WordReviewScreen` 3-column grid + Flashcards with live StarDict flip and cascade lookup),
 `setup.rs` (import and backups), `panel.rs` (KOReader inside the app). `mod.rs` has the shared
 `Page` (title, list, pager) and `Job` (one task on its own thread, taken in `on_background`).
 
