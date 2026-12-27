@@ -9,7 +9,7 @@ Paths below start at `crates/verso/src/` unless they begin with `dist/`, `script
 
 ## The idea
 
-- One process, `zenverso/bin/verso`, owns the screen, touch and light. `app.rs` holds a stack of
+- One process, `zenverso/verso`, owns the screen, touch and light. `app.rs` holds a stack of
   screens (`screens::Screen`); the `Books` screen at the bottom is both Home and Library, and
   holds the open book's `Reader`.
 - KOReader is never the app. `zen/host.rs` starts KOReader's own LuaJIT only while a plugin or a
@@ -89,7 +89,7 @@ the framebuffer (a shared file), the input (a Unix datagram socket) and the devi
 
 | Path in `/mnt/us` | What it is |
 | --- | --- |
-| `zenverso/verso.sh`, `zenverso/bin/`, `zenverso/host/` | Launcher, program, plugin host |
+| `zenverso/verso.sh`, `zenverso/verso`, `zenverso/host/` | Launcher, program, plugin host |
 | `zenverso/data/settings.json` | Verso's settings |
 | `zenverso/data/zen.json` | Everything `Config` holds |
 | `zenverso/data/zen-collections.json`, `zen-details.json` | Collections, corrected details |
