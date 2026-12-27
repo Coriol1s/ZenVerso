@@ -18,6 +18,13 @@ pub fn fetch_release(
     if cancelled() {
         return Err(CheckError::Fetch(FetchError::Other("cancelled".into())));
     }
+    if source.keys.is_empty() {
+        if !source.https_only() && !cfg!(feature = "desktop") {
+            return Err(CheckError::Release(verso_update::Error::BadSignatureFile));
+        }
+        let parsed = Manifest::parse(&manifest).map_err(CheckError::Release)?;
+        return Ok((parsed, manifest, String::new()));
+    }
     let signature = client.get(&source.signature_url(), MAX_SIGNATURE_BYTES as u64)?;
     let signature =
         String::from_utf8(signature).map_err(|_| CheckError::Release(verso_update::Error::BadSignatureFile))?;

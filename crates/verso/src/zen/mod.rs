@@ -8,6 +8,9 @@ pub mod import;
 pub mod plugins;
 pub mod sources;
 
+/// The launcher script starts the app again on this exit code.
+pub const RESTART: i32 = verso_update::launcher::EXIT_RESTART;
+
 use crate::gfx::Icon;
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
@@ -66,8 +69,8 @@ impl Tab {
     }
     pub fn icon(self) -> Icon {
         match self {
-            Tab::Home => Icon::Home,
-            Tab::Library => Icon::Folder,
+            Tab::Home => Icon::ZenHome,
+            Tab::Library => Icon::ZenLibrary,
             Tab::Books => Icon::Shelves,
             Tab::Authors => Icon::Authors,
             Tab::Series => Icon::Series,
@@ -105,19 +108,19 @@ impl Widget {
             Widget::Stats => "Reading stats",
             Widget::Goal => "Reading goal",
             Widget::Strip => "Book strip",
-            Widget::Quote => "Quote from your highlights",
+            Widget::Quote => "Quote",
             Widget::Random => "Random unread book",
         }
     }
     /// Height at size 1, and what each size step adds, in millimetres.
     fn height(self) -> (f32, f32) {
         match self {
-            Widget::Clock => (9.0, 4.0),
-            Widget::Featured => (26.0, 7.0),
-            Widget::Stats => (9.0, 2.5),
-            Widget::Goal => (7.5, 2.0),
+            Widget::Clock => (19.0, 4.0),
+            Widget::Featured => (41.9, 7.2),
+            Widget::Stats => (13.3, 2.5),
+            Widget::Goal => (8.0, 2.0),
             Widget::Strip => (30.0, 6.0),
-            Widget::Quote => (12.0, 6.0),
+            Widget::Quote => (13.0, 6.0),
             Widget::Random => (18.0, 6.0),
         }
     }
@@ -135,8 +138,19 @@ pub struct Placed {
     pub size: u8,
 }
 
+/// A number in the reading stats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stat {
+    TodayPages,
+    TodayDuration,
+    Streak,
+    WeekPages,
+    WeekDuration,
+}
+
 /// `zen.json`. A list with an entry this build doesn't know drops that entry.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     #[serde(deserialize_with = "known")]
@@ -145,6 +159,15 @@ pub struct Config {
     pub home: Vec<Placed>,
     pub tab_labels: bool,
     pub clock_24h: bool,
+    #[serde(deserialize_with = "known")]
+    pub stats: Vec<Stat>,
+    /// Where the quote comes from: the bundled list, the reader's own
+    /// `quotes.lua`, and highlights.
+    pub quote_bundled: bool,
+    pub quote_own: bool,
+    pub quote_highlights: bool,
+    /// The quote's largest size, in points.
+    pub quote_size: f32,
     /// Plugins pinned to the launcher, by folder name.
     pub pinned: Vec<String>,
     /// The setup import ran or was turned down.
@@ -154,14 +177,13 @@ impl Default for Config {
     fn default() -> Self {
         let at = |widget, size| Placed { widget, size };
         Self {
-            tabs: vec![Tab::Home, Tab::Books, Tab::Authors, Tab::Series, Tab::Search, Tab::Plugins, Tab::Launcher],
-            home: vec![
-                at(Widget::Clock, 1),
-                at(Widget::Featured, 2),
-                at(Widget::Stats, 1),
-                at(Widget::Strip, 2),
-                at(Widget::Quote, 1),
-            ],
+            tabs: vec![Tab::Home, Tab::Library],
+            home: vec![at(Widget::Clock, 1), at(Widget::Featured, 3), at(Widget::Stats, 1), at(Widget::Quote, 1)],
+            stats: vec![Stat::TodayPages, Stat::TodayDuration, Stat::Streak],
+            quote_bundled: true,
+            quote_own: true,
+            quote_highlights: false,
+            quote_size: 14.0,
             tab_labels: true,
             clock_24h: false,
             pinned: Vec::new(),
@@ -195,6 +217,8 @@ impl Config {
             self.tabs.insert(0, Tab::Home);
         }
         self.tabs.truncate(MAX_TABS);
+        self.stats.truncate(3);
+        self.quote_size = self.quote_size.clamp(6.0, 40.0);
         let mut seen = Vec::new();
         self.home.retain(|p| !seen.contains(&p.widget) && { seen.push(p.widget); true });
         for p in &mut self.home {
@@ -217,8 +241,41 @@ impl Config {
     }
 }
 
+/// The hour and minute here, without AM or PM, and the date in words.
+pub fn clock(unix: u64, twenty_four: bool) -> (String, String) {
+    let local = unix as i64 + i64::from(crate::clock::utc_offset(unix).unwrap_or(0));
+    let (day, secs) = (local.div_euclid(86_400), local.rem_euclid(86_400));
+    let (hour, minute) = (secs / 3600, secs % 3600 / 60);
+    let time =
+        if twenty_four { format!("{hour:02}:{minute:02}") } else { format!("{}:{minute:02}", (hour + 11) % 12 + 1) };
+    const DAYS: [&str; 7] = ["Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday"];
+    const MONTHS: [&str; 12] = [
+        "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
+        "December",
+    ];
+    let (_, month, date) = crate::clock::civil_from_days(day);
+    let month = MONTHS[(month as usize).clamp(1, 12) - 1];
+    (time, format!("{}, {month} {date}", DAYS[day.rem_euclid(7) as usize]))
+}
+/// The time in the menu's status row.
+pub fn clock_text(store: &Store) -> String {
+    let now = crate::update::unix_now();
+    let twenty_four = Config::load(store).clock_24h;
+    let time = clock(now, twenty_four).0;
+    if twenty_four {
+        return time;
+    }
+    let local = now as i64 + i64::from(crate::clock::utc_offset(now).unwrap_or(0));
+    format!("{time} {}", if local.rem_euclid(86_400) < 43_200 { "AM" } else { "PM" })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_clock_reads_like_zenos() {
+        let (time, date) = super::clock(0, false);
+        assert!(!time.contains('M') && date.contains(", "), "{time} {date}");
+    }
     use super::*;
 
     #[test]

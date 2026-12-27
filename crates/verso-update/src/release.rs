@@ -109,17 +109,17 @@ pub fn kobo_archive_name(id: &str, version: &Version) -> String {
 
 /// The first-install zip's name.
 pub fn zip_name(version: &Version) -> String {
-    format!("verso-{version}.zip")
+    format!("zenverso-{version}.zip")
 }
 
 /// The Kobo's first-install zip's name.
 pub fn kobo_zip_name(version: &Version) -> String {
-    format!("verso-{version}-kobo.zip")
+    format!("zenverso-{version}-kobo.zip")
 }
 
 /// The KPM package's name.
 pub fn kpkg_name(version: &Version) -> String {
-    format!("verso-{version}.kpkg")
+    format!("zenverso-{version}.kpkg")
 }
 
 /// The KPM repository manifest a release carries beside its `.kpkg`. The
@@ -218,7 +218,7 @@ pub enum ZipLayout<'a> {
 pub const KOBO_INSTALL_DIR: &str = ".adds";
 
 /// Where the zips hold the release manifest, under the install root:
-/// `verso/update/release/<version>/latest.json` (and `.minisig` beside it).
+/// `zenverso/update/release/<version>/latest.json` (and `.minisig` beside it).
 /// No component may own anything under [`RELEASE_DIR`]. By version, so a kept
 /// manifest never replaces another release's.
 pub fn manifest_entry(version: &Version) -> String {
@@ -362,7 +362,7 @@ fn check_stage(specs: &[ComponentSpec], stage: &Path) -> Result<()> {
 }
 
 /// Collects every file installed on a fresh Kindle install (required components
-/// plus `verso/installed.json` and `verso/update/hand-install`), sorted by path.
+/// plus `zenverso/installed.json` and `zenverso/update/hand-install`), sorted by path.
 /// Shared by `write_zip` and `write_kpkg` so both install the exact same files.
 fn collect_install_entries(
     stage: &Path,
@@ -425,7 +425,7 @@ fn write_zip(entries: &BTreeMap<String, (Vec<u8>, u32)>, out: &Path) -> Result<(
 
 /// KPM v2 package manifest (`manifest.json` at the root of a `.kpkg`).
 /// KPM's `version` field is strictly three integers `[major, minor, patch]`
-/// (no pre-release suffix); `payload/verso/installed.json` carries the full
+/// (no pre-release suffix); `payload/zenverso/installed.json` carries the full
 /// Verso version string.
 #[derive(Serialize)]
 struct KpmManifest<'a> {

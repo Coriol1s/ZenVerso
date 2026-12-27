@@ -125,7 +125,7 @@ pub enum FirstFont {
 }
 
 /// The name `FontEvent::Chosen` gives `FirstFont::Inter`'s row.
-pub const INTER: &str = "Inter";
+pub const INTER: &str = crate::gfx::UI_FONT;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {

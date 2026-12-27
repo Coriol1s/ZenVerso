@@ -74,7 +74,7 @@ impl TopDrawer {
             Tile::Transfer => (TileState::Off, tile.icon(), l10n.t("tile-transfer"), l10n.t("drawer-books-files")),
             Tile::Calibre => (TileState::Off, tile.icon(), l10n.t("tile-calibre"), l10n.t("drawer-calibre-sub")),
             Tile::Plugins => (TileState::Off, tile.icon(), "Plugins".into(), "KOReader plugins".into()),
-            Tile::Launcher => (TileState::Off, tile.icon(), "Launcher".into(), "Your shortcuts".into()),
+            Tile::Restart => (TileState::Off, tile.icon(), "Restart".into(), "ZenVerso".into()),
             Tile::Settings => (TileState::Off, tile.icon(), l10n.t("tile-settings"), l10n.t("drawer-all-options")),
             Tile::Sleep => (TileState::Off, tile.icon(), l10n.t("tile-sleep"), l10n.t("drawer-now")),
             Tile::Exit => {
@@ -112,6 +112,9 @@ impl TopDrawer {
     }
 
     pub fn draw(&mut self, cx: &mut DrawCx) {
+        if self.zen.is_some() {
+            return self.zen_draw(cx);
+        }
         let t = cx.theme;
         let r = self.layout.panel;
         // Like a bottom sheet turned over: the top edge is off screen, and
@@ -226,7 +229,7 @@ impl TopDrawer {
     /// the drawer's other two-state controls, with a check mark before the
     /// label when on, so its state doesn't rest on the fill alone; a press
     /// inverts it.
-    fn draw_auto_button(&self, cx: &mut DrawCx, rect: Rect, on: bool, pressed: bool) {
+    pub(super) fn draw_auto_button(&self, cx: &mut DrawCx, rect: Rect, on: bool, pressed: bool) {
         let t = cx.theme;
         let dark = on != pressed;
         let (fill, ink) = if dark { (INK_FILL, PAPER) } else { (PAPER, INK) };
@@ -250,7 +253,7 @@ impl TopDrawer {
         }
     }
 
-    fn draw_rotation(&self, cx: &mut DrawCx) {
+    pub(super) fn draw_rotation(&self, cx: &mut DrawCx) {
         let t = cx.theme;
         let r = &self.rotation;
         r.back.draw(cx);

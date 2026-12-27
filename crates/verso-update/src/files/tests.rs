@@ -35,10 +35,10 @@ fn component(id: &str, required: bool, tag: &str, url: &str, size: u64) -> Compo
     }];
     Component {
         id: id.into(),
-        hash: component_hash("verso", &files),
+        hash: component_hash("zenverso", &files),
         required,
         min_app: None,
-        install: "verso".into(),
+        install: "zenverso".into(),
         name: id.into(),
         description: String::new(),
         archive: Archive { url: url.into(), size, sha256: sha256_hex(id.as_bytes()) },
@@ -101,7 +101,7 @@ fn write_zip(path: &Path, entries: &[(String, Vec<u8>)]) {
 
 fn embed_entries(e: &Embed) -> Entries {
     let name = format!("{}{RELEASE_DIR}/{}/latest.json", prefix(e.platform), e.path_version);
-    let mut entries = vec![("verso/app.bin".to_owned(), b"app".to_vec()), (name.clone(), e.manifest.clone())];
+    let mut entries = vec![("zenverso/app.bin".to_owned(), b"app".to_vec()), (name.clone(), e.manifest.clone())];
     if let Some(sig) = &e.signature {
         entries.push((format!("{name}.minisig"), sig.clone().into_bytes()));
     }
@@ -148,7 +148,7 @@ fn refusals(found: &Found) -> Vec<(String, Reason)> {
 fn the_version_comes_from_the_manifest_not_the_name() {
     let d = Drive::new();
     let m = release("0.6.0", "a");
-    d.zip("verso-9.9.9.zip", &m, Platform::Kindle);
+    d.zip("zenverso-9.9.9.zip", &m, Platform::Kindle);
     let found = d.kindle(Some(&installed(&release("0.5.0", "a"), &["app"])));
     let update = found.update.unwrap();
     assert_eq!(update.offer.version, v("0.6.0"));
@@ -156,7 +156,7 @@ fn the_version_comes_from_the_manifest_not_the_name() {
     assert_eq!(update.manifest_bytes, serde_json::to_vec(&m).unwrap());
     assert!(update.signature.contains("trusted comment: verso 0.6.0"));
     assert_eq!(update.file.folder, "top");
-    assert_eq!(update.file.size, fs::metadata(d.path("verso-9.9.9.zip")).unwrap().len());
+    assert_eq!(update.file.size, fs::metadata(d.path("zenverso-9.9.9.zip")).unwrap().len());
     assert!(update.file.mtime > 0);
 }
 
@@ -182,7 +182,7 @@ fn each_refusal_has_its_reason() {
     e.signature = None;
     cases.push(("unsigned", embed_entries(&e), Reason::NotSigned));
     // No embedded manifest.
-    cases.push(("no manifest", vec![("verso/app.bin".into(), b"app".to_vec())], Reason::NotReleaseZip));
+    cases.push(("no manifest", vec![("zenverso/app.bin".into(), b"app".to_vec())], Reason::NotReleaseZip));
     // Two.
     let mut entries = embed_entries(&embed(&m));
     entries.extend(embed_entries(&embed(&release("0.6.1", "a"))).into_iter().skip(1));
@@ -214,34 +214,34 @@ fn each_refusal_has_its_reason() {
 
     let old = installed(&release("0.5.0", "a"), &["app"]);
     for (what, entries, reason) in cases {
-        write_zip(&d.path("verso-1.zip"), &entries);
+        write_zip(&d.path("zenverso-1.zip"), &entries);
         let found = d.kindle(Some(&old));
         assert!(found.update.is_none(), "{what}");
-        assert_eq!(refusals(&found), [("verso-1.zip".to_owned(), reason)], "{what}");
+        assert_eq!(refusals(&found), [("zenverso-1.zip".to_owned(), reason)], "{what}");
     }
     // Not a zip.
-    fs::write(d.path("verso-1.zip"), b"PK nothing").unwrap();
-    assert_eq!(refusals(&d.kindle(Some(&old))), [("verso-1.zip".to_owned(), Reason::Damaged)]);
+    fs::write(d.path("zenverso-1.zip"), b"PK nothing").unwrap();
+    assert_eq!(refusals(&d.kindle(Some(&old))), [("zenverso-1.zip".to_owned(), Reason::Damaged)]);
 }
 
 #[test]
 fn a_same_version_zip_is_quiet_and_older_ones_are_refused() {
     let d = Drive::new();
-    d.zip("verso-0.5.0.zip", &release("0.5.0", "a"), Platform::Kindle);
-    d.zip("verso-0.4.0.zip", &release("0.4.0", "a"), Platform::Kindle);
+    d.zip("zenverso-0.5.0.zip", &release("0.5.0", "a"), Platform::Kindle);
+    d.zip("zenverso-0.4.0.zip", &release("0.4.0", "a"), Platform::Kindle);
     let found = d.kindle(Some(&installed(&release("0.5.0", "a"), &["app"])));
     assert!(found.update.is_none());
-    assert_eq!(names(&found.quiet), ["verso-0.5.0.zip"]);
-    assert_eq!(refusals(&found), [("verso-0.4.0.zip".to_owned(), Reason::OlderVersion)]);
+    assert_eq!(names(&found.quiet), ["zenverso-0.5.0.zip"]);
+    assert_eq!(refusals(&found), [("zenverso-0.4.0.zip".to_owned(), Reason::OlderVersion)]);
 }
 
 #[test]
 fn the_newest_of_several_zips_wins() {
     let d = Drive::new();
-    d.zip("verso-0.6.0.zip", &release("0.6.0", "a"), Platform::Kindle);
-    d.zip("verso-0.7.0.zip", &release("0.7.0", "a"), Platform::Kindle);
-    d.zip("verso-0.7.0 (1).zip", &release("0.7.0", "a"), Platform::Kindle);
-    d.zip("verso-0.6.5.zip", &release("0.6.5", "a"), Platform::Kindle);
+    d.zip("zenverso-0.6.0.zip", &release("0.6.0", "a"), Platform::Kindle);
+    d.zip("zenverso-0.7.0.zip", &release("0.7.0", "a"), Platform::Kindle);
+    d.zip("zenverso-0.7.0 (1).zip", &release("0.7.0", "a"), Platform::Kindle);
+    d.zip("zenverso-0.6.5.zip", &release("0.6.5", "a"), Platform::Kindle);
     let found = d.kindle(Some(&installed(&release("0.5.0", "a"), &["app"])));
     assert_eq!(found.update.as_ref().unwrap().offer.version, v("0.7.0"));
     assert_eq!(found.quiet.len(), 1, "the copy of the same release");
@@ -249,38 +249,38 @@ fn the_newest_of_several_zips_wins() {
     older.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(
         older,
-        [("verso-0.6.0.zip".to_owned(), Reason::OlderVersion), ("verso-0.6.5.zip".to_owned(), Reason::OlderVersion)]
+        [("zenverso-0.6.0.zip".to_owned(), Reason::OlderVersion), ("zenverso-0.6.5.zip".to_owned(), Reason::OlderVersion)]
     );
 }
 
 #[test]
 fn without_installed_json_the_running_app_is_the_baseline() {
     let d = Drive::new();
-    d.zip("verso-0.6.0.zip", &release("0.6.0", "a"), Platform::Kindle);
+    d.zip("zenverso-0.6.0.zip", &release("0.6.0", "a"), Platform::Kindle);
     assert!(d.scan(Platform::Kindle, None, "0.5.0").update.is_some());
     // The running app is as new as the zip: nothing to install.
     let found = d.scan(Platform::Kindle, None, "0.6.0");
-    assert!(found.update.is_none() && names(&found.quiet) == ["verso-0.6.0.zip"]);
+    assert!(found.update.is_none() && names(&found.quiet) == ["zenverso-0.6.0.zip"]);
     // An installed record at 0.6.0 with the same hashes: nothing to do.
     let found = d.kindle(Some(&installed(&release("0.6.0", "a"), &["app"])));
-    assert!(found.update.is_none() && names(&found.quiet) == ["verso-0.6.0.zip"]);
+    assert!(found.update.is_none() && names(&found.quiet) == ["zenverso-0.6.0.zip"]);
 }
 
 #[test]
 fn opening_a_zip_is_bounded() {
     let d = Drive::new();
     let m = release("0.6.0", "a");
-    d.zip("verso-0.6.0.zip", &m, Platform::Kindle);
-    let path = d.path("verso-0.6.0.zip");
+    d.zip("zenverso-0.6.0.zip", &m, Platform::Kindle);
+    let path = d.path("zenverso-0.6.0.zip");
     assert!(embedded(&path, Platform::Kindle, OPEN_BUDGET).is_ok());
     // Opening reads the end of the file and the central directory.
     assert_eq!(embedded(&path, Platform::Kindle, 20).err(), Some(Reason::Damaged));
 
     // Over the size cap: refused without being opened (a sparse file).
-    let big = d.path("verso-0.7.0.zip");
+    let big = d.path("zenverso-0.7.0.zip");
     fs::File::create(&big).unwrap().set_len(MAX_ZIP_BYTES + 1).unwrap();
     let found = d.kindle(None);
-    assert!(refusals(&found).contains(&("verso-0.7.0.zip".to_owned(), Reason::Damaged)));
+    assert!(refusals(&found).contains(&("zenverso-0.7.0.zip".to_owned(), Reason::Damaged)));
 
     // Manifest and signature entries over their limits.
     let mut e = Embed::of(&m, &d.keys, Platform::Kindle);
@@ -305,7 +305,7 @@ fn opening_a_zip_is_bounded() {
     entries.extend((0..60_000).map(|i| (format!("pad/{}/{i}", "x".repeat(120)), Vec::new())));
     write_zip(&path, &entries);
     assert!(embedded(&path, Platform::Kindle, 64 << 20).is_ok());
-    assert_eq!(refusals(&d.kindle(None)), [("verso-0.6.0.zip".to_owned(), Reason::Damaged)]);
+    assert_eq!(refusals(&d.kindle(None)), [("zenverso-0.6.0.zip".to_owned(), Reason::Damaged)]);
 }
 
 /// A one-entry zip (`name`, deflated `data`, which inflates to nothing) by hand.
@@ -337,7 +337,7 @@ fn raw_zip(name: &str, data: &[u8]) -> Vec<u8> {
 #[test]
 fn a_zip_cannot_make_the_scan_read_far_more_than_its_entries() {
     let d = Drive::new();
-    let path = d.path("verso-0.6.0.zip");
+    let path = d.path("zenverso-0.6.0.zip");
     let name = format!("{RELEASE_DIR}/0.6.0/latest.json");
     // A deflate stream of empty blocks: no output, however much it consumes.
     let blocks = |n: usize| {
@@ -347,7 +347,7 @@ fn a_zip_cannot_make_the_scan_read_far_more_than_its_entries() {
     };
     fs::write(&path, raw_zip(&name, &blocks(10))).unwrap();
     // The control reads the whole entry (and then misses the signature).
-    assert_eq!(embedded(&path, Platform::Kindle, OPEN_BUDGET).err(), Some(Reason::NotSigned));
+    assert!(embedded(&path, Platform::Kindle, OPEN_BUDGET).unwrap().2.is_none());
     fs::write(&path, raw_zip(&name, &blocks(ENTRY_BUDGET as usize / 5 + 1000))).unwrap();
     assert_eq!(embedded(&path, Platform::Kindle, OPEN_BUDGET).err(), Some(Reason::Damaged));
 }
@@ -355,8 +355,8 @@ fn a_zip_cannot_make_the_scan_read_far_more_than_its_entries() {
 #[test]
 fn a_zip_declaring_zip64_is_refused_before_it_is_opened() {
     let d = Drive::new();
-    let path = d.path("verso-0.6.0.zip");
-    d.zip("verso-0.6.0.zip", &release("0.6.0", "a"), Platform::Kindle);
+    let path = d.path("zenverso-0.6.0.zip");
+    d.zip("zenverso-0.6.0.zip", &release("0.6.0", "a"), Platform::Kindle);
     assert!(embedded(&path, Platform::Kindle, OPEN_BUDGET).is_ok());
     // A zip64 end-of-directory locator in the tail, which the crate would
     // size its entry table from.
@@ -381,22 +381,22 @@ fn a_zip_declaring_zip64_is_refused_before_it_is_opened() {
 fn only_regular_utf8_zips_of_the_platform_are_looked_at() {
     let d = Drive::new();
     let m = release("0.6.0", "a");
-    d.zip("verso-0.6.0.zip", &m, Platform::Kindle);
+    d.zip("zenverso-0.6.0.zip", &m, Platform::Kindle);
     // Skipped: other platform's zip, resource-fork copy, a folder, a symlink,
     // names that aren't release names, a non-UTF-8 name.
-    d.zip("verso-0.7.0-kobo.zip", &release("0.7.0", "a"), Platform::Kobo);
+    d.zip("zenverso-0.7.0-kobo.zip", &release("0.7.0", "a"), Platform::Kobo);
     d.zip("._verso-0.8.0.zip", &release("0.8.0", "a"), Platform::Kindle);
-    fs::create_dir(d.path("verso-0.9.0.zip")).unwrap();
-    std::os::unix::fs::symlink(d.path("verso-0.6.0.zip"), d.path("verso-0.6.1.zip")).unwrap();
+    fs::create_dir(d.path("zenverso-0.9.0.zip")).unwrap();
+    std::os::unix::fs::symlink(d.path("zenverso-0.6.0.zip"), d.path("zenverso-0.6.1.zip")).unwrap();
     d.zip("notes-0.9.zip", &release("0.9.0", "a"), Platform::Kindle);
-    d.zip("verso-beta.zip", &release("0.9.1", "a"), Platform::Kindle);
-    d.zip("verso-0.9.4zip", &release("0.9.4", "a"), Platform::Kindle);
-    let odd = std::ffi::OsStr::from_bytes(b"verso-0.9.2-\xff.zip");
+    d.zip("zenverso-beta.zip", &release("0.9.1", "a"), Platform::Kindle);
+    d.zip("zenverso-0.9.4zip", &release("0.9.4", "a"), Platform::Kindle);
+    let odd = std::ffi::OsStr::from_bytes(b"zenverso-0.9.2-\xff.zip");
     write_zip(&d.dir.path().join(odd), &embed_entries(&Embed::of(&release("0.9.2", "a"), &d.keys, Platform::Kindle)));
     // Not recursive.
     fs::create_dir(d.path("sub")).unwrap();
     write_zip(
-        &d.path("sub/verso-0.9.3.zip"),
+        &d.path("sub/zenverso-0.9.3.zip"),
         &embed_entries(&Embed::of(&release("0.9.3", "a"), &d.keys, Platform::Kindle)),
     );
 
@@ -409,7 +409,7 @@ fn only_regular_utf8_zips_of_the_platform_are_looked_at() {
 fn names_match_in_any_case_and_every_folder_is_read() {
     let a = Drive::new();
     let b = Drive::new();
-    a.zip("VERSO-0.6.0.ZIP", &release("0.6.0", "a"), Platform::Kindle);
+    a.zip("ZENVERSO-0.6.0.ZIP", &release("0.6.0", "a"), Platform::Kindle);
     let found = scan(
         &[("top", a.dir.path()), ("documents", b.dir.path())],
         Platform::Kindle,
@@ -419,7 +419,7 @@ fn names_match_in_any_case_and_every_folder_is_read() {
         None,
     );
     assert_eq!(found.update.unwrap().file.folder, "top");
-    b.zip("verso-0.7.0.zip", &release("0.7.0", "a"), Platform::Kindle);
+    b.zip("zenverso-0.7.0.zip", &release("0.7.0", "a"), Platform::Kindle);
     // The second folder has another key's zip: refused there, the first still wins.
     let found = scan(
         &[("top", a.dir.path()), ("documents", b.dir.path())],
@@ -437,9 +437,9 @@ fn names_match_in_any_case_and_every_folder_is_read() {
 fn at_most_eight_zips_are_opened_newest_first() {
     let d = Drive::new();
     for i in 0..10 {
-        d.zip(&format!("verso-0.6.{i}.zip"), &release(&format!("0.6.{i}"), "a"), Platform::Kindle);
+        d.zip(&format!("zenverso-0.6.{i}.zip"), &release(&format!("0.6.{i}"), "a"), Platform::Kindle);
         let t = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + i);
-        fs::File::options().write(true).open(d.path(&format!("verso-0.6.{i}.zip"))).unwrap().set_modified(t).unwrap();
+        fs::File::options().write(true).open(d.path(&format!("zenverso-0.6.{i}.zip"))).unwrap().set_modified(t).unwrap();
     }
     let found = d.kindle(Some(&installed(&release("0.5.0", "a"), &["app"])));
     assert_eq!(found.update.unwrap().offer.version, v("0.6.9"));
@@ -455,7 +455,7 @@ fn part(d: &Drive, name: &str, size: usize) {
 #[test]
 fn parts_match_by_archive_name_start_and_size() {
     let d = Drive::new();
-    d.zip("verso-0.6.0.zip", &release("0.6.0", "b"), Platform::Kindle);
+    d.zip("zenverso-0.6.0.zip", &release("0.6.0", "b"), Platform::Kindle);
     let old = installed(&release("0.5.0", "a"), &["app", "fonts"]);
 
     // Not there: the installed, changed module blocks the offer.
@@ -502,7 +502,7 @@ fn parts_match_by_archive_name_start_and_size() {
 #[test]
 fn parts_not_installed_are_added_and_unchanged_ones_left_alone() {
     let d = Drive::new();
-    d.zip("verso-0.6.0.zip", &release("0.6.0", "b"), Platform::Kindle);
+    d.zip("zenverso-0.6.0.zip", &release("0.6.0", "b"), Platform::Kindle);
     part(&d, "fonts-0.6.0.tar.gz", 700);
     // Not installed: the file is the request.
     let found = d.kindle(Some(&installed(&release("0.5.0", "a"), &["app"])));
@@ -544,12 +544,12 @@ fn kobo_uses_its_prefix_names_and_part_names() {
     let mut m = release("0.6.0", "b");
     m.components[0].archive.url = "kobo-app-0.6.0.tar.gz".into();
     m.components[1].archive.url = "kobo-fonts-0.6.0.tar.gz".into();
-    d.zip("verso-0.6.0-kobo.zip", &m, Platform::Kobo);
+    d.zip("zenverso-0.6.0-kobo.zip", &m, Platform::Kobo);
     // A browser's renamed copy of the same release is another file, not a stranger.
-    d.zip("verso-0.6.0-kobo (1).zip", &m, Platform::Kobo);
+    d.zip("zenverso-0.6.0-kobo (1).zip", &m, Platform::Kobo);
     // The Kindle's zip next to it, which a Kobo skips, and the Kobo zip is
     // skipped by a Kindle.
-    d.zip("verso-0.7.0.zip", &release("0.7.0", "a"), Platform::Kindle);
+    d.zip("zenverso-0.7.0.zip", &release("0.7.0", "a"), Platform::Kindle);
     part(&d, "kobo-fonts-0.6.0.tar.gz", 700);
     part(&d, "fonts-0.6.0.tar.gz", 700);
     let old = installed(&release("0.5.0", "a"), &["app", "fonts"]);
@@ -560,7 +560,7 @@ fn kobo_uses_its_prefix_names_and_part_names() {
     let mut both = names(std::slice::from_ref(&update.file));
     both.extend(names(&found.quiet));
     both.sort();
-    assert_eq!(both, ["verso-0.6.0-kobo (1).zip", "verso-0.6.0-kobo.zip"]);
+    assert_eq!(both, ["zenverso-0.6.0-kobo (1).zip", "zenverso-0.6.0-kobo.zip"]);
     assert_eq!(names(&[found.parts[0].file.clone()]), ["kobo-fonts-0.6.0.tar.gz"]);
     assert!(update.signature.contains("verso 0.6.0 kobo"));
 
@@ -570,9 +570,9 @@ fn kobo_uses_its_prefix_names_and_part_names() {
 
     // A Kindle zip renamed as a Kobo one: the signed manifest decides, and
     // the entry prefix isn't there.
-    fs::copy(d.path("verso-0.7.0.zip"), d.path("verso-0.8.0-kobo.zip")).unwrap();
-    fs::remove_file(d.path("verso-0.6.0-kobo.zip")).unwrap();
-    fs::remove_file(d.path("verso-0.6.0-kobo (1).zip")).unwrap();
+    fs::copy(d.path("zenverso-0.7.0.zip"), d.path("zenverso-0.8.0-kobo.zip")).unwrap();
+    fs::remove_file(d.path("zenverso-0.6.0-kobo.zip")).unwrap();
+    fs::remove_file(d.path("zenverso-0.6.0-kobo (1).zip")).unwrap();
     let found = d.scan(Platform::Kobo, Some(&old), "0.5.0");
-    assert_eq!(refusals(&found), [("verso-0.8.0-kobo.zip".to_owned(), Reason::NotReleaseZip)]);
+    assert_eq!(refusals(&found), [("zenverso-0.8.0-kobo.zip".to_owned(), Reason::NotReleaseZip)]);
 }

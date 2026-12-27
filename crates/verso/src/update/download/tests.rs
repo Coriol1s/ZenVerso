@@ -32,8 +32,8 @@ fn build(version: &str, app_size: usize) -> Release {
 fn build_with(version: &str, app_size: usize, fonts_required: bool) -> Release {
     let specs: Vec<ComponentSpec> = serde_json::from_str(&format!(
         r#"[
-            {{"id": "app", "install": "verso", "required": true}},
-            {{"id": "fonts", "install": "verso/fonts", "required": {fonts_required}}}
+            {{"id": "app", "install": "zenverso", "required": true}},
+            {{"id": "fonts", "install": "zenverso/fonts", "required": {fonts_required}}}
         ]"#
     ))
     .unwrap();
@@ -94,9 +94,9 @@ fn serve(release: &Release, replace: Vec<(&str, Reply)>) -> Server {
 fn device() -> TempDir {
     let root = tempfile::tempdir().unwrap();
     for (path, bytes) in [
-        ("verso/verso", &b"old app"[..]),
-        ("verso/fonts/Literata.ttf", b"old font"),
-        ("verso/installed.json", b"{}"),
+        ("zenverso/verso", &b"old app"[..]),
+        ("zenverso/fonts/Literata.ttf", b"old font"),
+        ("zenverso/installed.json", b"{}"),
         ("documents/book.epub", b"a book"),
     ] {
         let path = root.path().join(path);
@@ -106,13 +106,13 @@ fn device() -> TempDir {
     root
 }
 
-/// Every file under `root` outside `verso/update`.
+/// Every file under `root` outside `zenverso/update`.
 fn installed_files(root: &Path) -> BTreeMap<String, Vec<u8>> {
     fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             let rel = path.strip_prefix(root).unwrap().to_string_lossy().into_owned();
-            if rel == "verso/update" {
+            if rel == "zenverso/update" {
                 continue;
             }
             if path.is_dir() {
@@ -323,17 +323,17 @@ fn kobo_components_stage_for_the_adds_folder() {
     // The files Verso is started from are replaced in place; the rest of
     // Verso goes to .adds/verso.
     for (target, op) in [
-        ("verso/verso", "install"),
-        ("verso/verso.sh", "replace"),
+        ("zenverso/verso", "install"),
+        ("zenverso/verso.sh", "replace"),
         ("nm/verso", "replace"),
         ("kfmon/config/verso.ini", "replace"),
-        ("verso/bin/file", "install"),
-        ("verso/installed.json", "install"),
+        ("zenverso/bin/file", "install"),
+        ("zenverso/installed.json", "install"),
     ] {
         assert_eq!(moves.get(target), Some(&op), "{target} in {plan}");
     }
     let outside: Vec<_> =
-        moves.keys().filter(|t| !["verso/", "nm/", "kfmon/config/"].iter().any(|d| t.starts_with(d))).collect();
+        moves.keys().filter(|t| !["zenverso/", "nm/", "kfmon/config/"].iter().any(|d| t.starts_with(d))).collect();
     assert!(outside.is_empty(), "no KUAL entry or scriptlet on a Kobo: {outside:?}");
 }
 
@@ -445,7 +445,7 @@ fn broken_archives_matching_their_hash_are_still_refused() {
         assert!(!staged(root.path()).exists(), "{what}");
         assert_eq!(downloads(root.path()).len(), 1, "{what}: the broken archive is deleted, the app kept");
         assert_eq!(installed_files(root.path()), before, "{what}");
-        assert!(!root.path().join("evil").exists() && !root.path().join("verso/evil").exists(), "{what}");
+        assert!(!root.path().join("evil").exists() && !root.path().join("zenverso/evil").exists(), "{what}");
     }
 }
 
@@ -613,7 +613,7 @@ fn storage_space_reports_a_plausible_filesystem() {
 #[test]
 fn storage_space_walks_up_to_an_existing_ancestor() {
     let dir = TempDir::new().unwrap();
-    let missing = dir.path().join("verso/data/not/created/yet");
+    let missing = dir.path().join("zenverso/data/not/created/yet");
     assert!(!missing.exists());
     let (_, total) = storage_space(&missing).unwrap();
     // Only the total is stable: free space moves while the rest of the suite

@@ -9,6 +9,9 @@ impl TopDrawer {
             self.outside = !self.layout.panel.contains(p);
             self.press_net = Some(self.net.clone());
         }
+        if let Some(done) = self.zen_gesture(g) {
+            return done;
+        }
         // A slider owns a drag that started on it, wherever it ends (a vertical
         // swipe across it isn't a drag: that closes the drawer). Their touch
         // areas can overlap a little: light takes the touch first.
@@ -79,7 +82,7 @@ impl TopDrawer {
         }
         if self.rotation_open {
             if self.rotation.back.on_gesture(g) {
-                self.rotation_open = false;
+                (self.rotation_open, self.replace) = (false, true);
                 self.layout.show_rotation(false, self.screen);
                 return None;
             }
@@ -111,7 +114,7 @@ impl TopDrawer {
         self.activate(tapped?)
     }
 
-    fn light_levels(&self) -> Frontlight {
+    pub(super) fn light_levels(&self) -> Frontlight {
         Frontlight {
             brightness: self.light.as_ref().map_or(0, |s| s.value as u8),
             warmth: self.warmth.as_ref().map(|s| s.value as u8),
@@ -158,7 +161,7 @@ impl TopDrawer {
             Tile::Ssh => Some(DrawerEvent::Ssh(!net.ssh.running)),
             Tile::DarkMode => Some(DrawerEvent::DarkMode(!self.dark)),
             Tile::Orientation => {
-                self.rotation_open = true;
+                (self.rotation_open, self.replace) = (true, true);
                 self.layout.show_rotation(true, self.screen);
                 None
             }
@@ -166,7 +169,7 @@ impl TopDrawer {
             Tile::Transfer => Some(DrawerEvent::Transfer),
             Tile::Calibre => Some(DrawerEvent::Calibre),
             Tile::Plugins => Some(DrawerEvent::Plugins),
-            Tile::Launcher => Some(DrawerEvent::Launcher),
+            Tile::Restart => Some(DrawerEvent::Restart),
             Tile::Settings => Some(DrawerEvent::Settings),
             Tile::Sleep => Some(DrawerEvent::Sleep),
             Tile::Exit => Some(DrawerEvent::Exit),

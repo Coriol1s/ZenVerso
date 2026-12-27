@@ -832,7 +832,7 @@ mod tests {
             "a/b.epub",
             "a\\b.md",
             "a\x01b.markdown",
-            "book.docx",
+            "book.xlsx",
             "archive.zip",
             ".fb2.zip",
             "x.sdr.fb2.zip",
@@ -853,6 +853,6 @@ mod tests {
         assert_eq!(sanitize_book_name("Paper: v2.PDF").unwrap(), "Paper_ v2.PDF");
         assert_eq!(sanitize_book_name("Saga: 1?.CBZ").unwrap(), "Saga_ 1_.CBZ");
         assert_eq!(sanitize_book_name("Tale: 2?.fb2.zip").unwrap(), "Tale_ 2_.fb2.zip");
-        assert!(sanitize_book_name("Saga.cbr").is_err(), "RAR comics aren't supported");
+        assert!(sanitize_book_name("Saga.cba").is_err());
     }
 }

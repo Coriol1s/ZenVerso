@@ -134,6 +134,7 @@ copy app LICENSE
 copy app NOTICE.md
 # The user guide, read as a book from Help (install_root/verso/guide/).
 copy app docs/user-guide.md guide/user-guide.md
+copy app README.md
 mkdir -p "$STAGE/launcher"
 assemble_launcher "$PLATFORM" >"$STAGE/launcher/verso.sh"
 chmod 755 "$STAGE/launcher/verso.sh"
@@ -149,7 +150,8 @@ if [ "$PLATFORM" = kobo ]; then
 else
     copy kual dist/kindle/extensions/verso/config.xml
     copy kual dist/kindle/extensions/verso/menu.json
-    copy scriptlet dist/kindle/documents/Verso.sh
+    copy scriptlet dist/kindle/documents/Verso.sh ZenVerso.sh
+    copy host dist/kindle/host/host.lua
     copy tools "$BIN/verso-titlebar"
     check_kindle_elf "$BIN/verso" "$BIN/verso-mdns" "$BIN/verso-titlebar"
 fi
@@ -200,6 +202,7 @@ $TP/mupdf/resources/fonts/urw/OFL.txt MuPDF-URW-OFL.txt
 assets/fonts/Inter-LICENSE.txt Inter-LICENSE.txt
 assets/fonts/NotoSans-LICENSE.txt NotoSans-LICENSE.txt
 assets/icons/LICENSE.txt Lucide-LICENSE.txt
+assets/icons/zen/LICENSE.txt ZenOS-GPL-3.0.txt
 assets/wordforms/WordNet-LICENSE.txt WordNet-LICENSE.txt
 EOF
 copy wordforms-ru target/wordforms/ru.vwf

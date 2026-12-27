@@ -1,7 +1,7 @@
 //! "What's new" after an update: the release notes built into this build
 //! (`dist/release-notes/*.txt`, embedded by `build.rs`) and the rules for
 //! when to show them, from the last version the person saw
-//! (`verso/update/seen-version`, written by `Updates::saw_whats_new`).
+//! (`zenverso/update/seen-version`, written by `Updates::saw_whats_new`).
 use verso_update::Version;
 
 /// Every `dist/release-notes/<version>.txt` this build was made with.
@@ -9,7 +9,7 @@ const BUILT_IN: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/release_no
 
 /// The file under the storage root that holds the last version whose
 /// "What's new" was seen (or skipped quietly).
-pub const SEEN_PATH: &str = "verso/update/seen-version";
+pub const SEEN_PATH: &str = "zenverso/update/seen-version";
 
 /// At most this many versions' notes on the sheet, newest first.
 const MAX_VERSIONS: usize = 5;

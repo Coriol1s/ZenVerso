@@ -34,9 +34,11 @@ mod ssh_recheck;
 mod state;
 mod tiles;
 mod worker;
+mod zen;
 
 use layout::{row_parts_auto, slider_parts};
 pub use tiles::shown_tiles;
+pub use zen::Go;
 
 use crate::lock::MutexExt;
 use std::borrow::Cow;
@@ -89,7 +91,8 @@ pub enum Tile {
     Calibre,
     /// KOReader plugins, over the open book.
     Plugins,
-    Launcher,
+    /// Leaves and starts ZenVerso again.
+    Restart,
     Settings,
     Sleep,
     Exit,
@@ -171,7 +174,9 @@ pub enum DrawerEvent {
     /// Open the Calibre screen.
     Calibre,
     Plugins,
-    Launcher,
+    Restart,
+    /// An entry of the ZenOS menu.
+    Zen(Go),
     /// Open Settings.
     Settings,
     /// Put the Kindle to sleep, as the power button does.
@@ -368,6 +373,10 @@ pub struct TopDrawer {
     /// what the finger saw, even if a switch finished while it was held.
     press_net: Option<NetState>,
     ssh_recheck: SshRecheck,
+    /// ZenOS's menu around it; `None` in Verso's own tests.
+    zen: Option<zen::ZenMenu>,
+    /// A touch changed what shows: `settle` places it again.
+    replace: bool,
 }
 
 #[cfg(test)]

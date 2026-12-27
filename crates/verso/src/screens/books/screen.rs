@@ -189,6 +189,8 @@ impl Screen for Books {
         if let Some(selection) = &mut self.selection {
             selection.paste.enabled = paste_enabled;
             selection.draw(cx);
+        } else if self.zen.is_some() && self.is_home() && self.search.is_none() {
+            // ZenOS's Home starts at the top; its buttons are in the menu.
         } else {
             let title = if self.is_home() {
                 Some(cx.l10n.t("home-title"))
@@ -292,7 +294,11 @@ impl Screen for Books {
             self.pager.draw(cx);
         }
         if self.is_home() {
-            self.draw_continue(cx);
+            if self.zen.is_some() {
+                self.draw_featured(cx);
+            } else {
+                self.draw_continue(cx);
+            }
         }
         if self.is_home() && !self.books.is_empty() {
             let key = if self.home.recents(1).is_empty() { "home-start-reading" } else { "home-recent-heading" };
@@ -685,6 +691,15 @@ impl Screen for Books {
         self.open_downloaded(book, cx)
     }
     fn on_top_drawer_book(&mut self, action: TopDrawerBookAction, cx: &mut EventCx) -> Action {
+        if let TopDrawerBookAction::Go(go) = action {
+            if let Some(reader) = &mut self.reader
+                && matches!(reader.on_top_drawer_book(TopDrawerBookAction::CloseBook, cx), Action::Pop)
+            {
+                self.returned(cx);
+            }
+            // A book that couldn't be saved stays open.
+            return if self.reader.is_some() { Action::None } else { self.zen_go(go, cx) };
+        }
         if let Some(reader) = &mut self.reader {
             match reader.on_top_drawer_book(action, cx) {
                 Action::Pop => self.returned(cx),

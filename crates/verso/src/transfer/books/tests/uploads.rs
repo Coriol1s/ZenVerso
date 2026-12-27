@@ -8,7 +8,7 @@ use crate::library::intake::{PDF_HEADER, PDF_HEADER_WITHIN, ZIP_HEADER};
 fn epub_check_matches_the_library_and_cleans_up_part_files() {
     let env = Env::new();
     // Wrong extension: refused before reading/creating a part file.
-    let (status, body) = env.upload(&env.library_dir, "notes.docx", b"plain text");
+    let (status, body) = env.upload(&env.library_dir, "notes.xlsx", b"plain text");
     assert_eq!(status, 400);
     assert!(body["error"].as_str().unwrap().contains("Files tab"));
 

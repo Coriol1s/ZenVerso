@@ -35,6 +35,11 @@ pub use scripts::{is_rtl_script, is_traditional_chinese, script_for_language};
 pub mod styled;
 
 const INTER_REGULAR: &[u8] = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf");
+/// ZenOS's interface font, drawn where no other is chosen.
+const ZEN_REGULAR: &[u8] = include_bytes!("../../../../assets/fonts/zen/Hyperreadable-Regular.ttf");
+const ZEN_BOLD: &[u8] = include_bytes!("../../../../assets/fonts/zen/Hyperreadable-Bold.ttf");
+/// Tests keep Inter: Verso's layouts are measured in it.
+pub const UI_FONT: &str = if cfg!(test) { "Inter" } else { "Hyperreadable" };
 const INTER_SEMIBOLD: &[u8] = include_bytes!("../../../../assets/fonts/Inter-SemiBold.ttf");
 const LITERATA_REGULAR: &[u8] = include_bytes!("../../../../assets/fonts/Literata-Regular.ttf");
 const LITERATA_SEMIBOLD: &[u8] = include_bytes!("../../../../assets/fonts/Literata-SemiBold.ttf");
@@ -268,7 +273,7 @@ impl Families {
             return &face.family;
         }
         match family {
-            Family::Sans => "Inter",
+            Family::Sans => UI_FONT,
             Family::Serif | Family::Note => "Literata",
             Family::Book(i) => self.books.get(i as usize).map_or("Literata", String::as_str),
         }
@@ -344,10 +349,12 @@ impl TextRenderer {
             LITERATA_ITALIC,
             LITERATA_SEMIBOLD_ITALIC,
             NOTO_IPA,
+            ZEN_REGULAR,
+            ZEN_BOLD,
         ] {
             db.load_font_source(fontdb::Source::Binary(Arc::new(data)));
         }
-        db.set_sans_serif_family("Inter");
+        db.set_sans_serif_family(UI_FONT);
         db.set_serif_family("Literata");
         Self {
             fonts: FontSystem::new_with_locale_and_db_and_fallback("en-US".into(), db, InterFirst),

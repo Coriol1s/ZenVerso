@@ -1,0 +1,10 @@
+The first ZenVerso: ZenOS's look, Verso's reader and KOReader's plugins in one app.
+
+## New
+- Home, the tab bar and the pull-down menu look and work like ZenOS.
+- Books open in Verso's reader without leaving the app.
+- Your KOReader plugins are under Tools, and more can be installed there.
+- Import my current setup brings over ZenOS, Verso, and every plugin with its
+  settings and logins.
+- The whole Kindle is searched for books by itself.
+- Updates from ZenVerso's GitHub page install from Main menu, Update.

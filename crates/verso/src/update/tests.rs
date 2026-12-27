@@ -121,7 +121,7 @@ impl Bench {
                 .map(|(id, hash)| InstalledComponent {
                     id: id.to_string(),
                     hash: hash.to_string(),
-                    install: format!("verso/{id}"),
+                    install: format!("zenverso/{id}"),
                     files: vec!["x".into()],
                 })
                 .collect(),
@@ -513,7 +513,7 @@ fn one_check_at_a_time() {
 #[test]
 fn each_platform_reads_its_own_manifest() {
     for (configured, kindle, kobo) in [
-        (None, "https://updates.verso-reader.app/latest.json", "https://updates.verso-reader.app/kobo/latest.json"),
+        (None, "https://github.com/Coriol1s/ZenVerso/releases/latest/download/latest.json", "https://github.com/Coriol1s/ZenVerso/releases/latest/download/kobo/latest.json"),
         (Some("http://localhost:8000/"), "http://localhost:8000/latest.json", "http://localhost:8000/kobo/latest.json"),
         (Some("http://localhost:8000/my.json"), "http://localhost:8000/my.json", "http://localhost:8000/my.json"),
     ] {
@@ -777,7 +777,7 @@ fn removing_a_module_stages_no_download() {
     assert_eq!(remove("fonts"), DownloadState::Ready(v("0.3.0")));
     let staged = b.staged().unwrap();
     assert!(staged.components.is_empty());
-    assert_eq!(staged.remove, ["verso/fonts/x"]);
+    assert_eq!(staged.remove, ["zenverso/fonts/x"]);
     assert_eq!((&staged.installed.version, ids(&staged.installed.components)), (&v("0.3.0"), vec!["app"]));
     assert_eq!(b.server.paths().len(), fetched, "no network, with Wi-Fi off");
     assert!(b.awake_changes().is_empty());
@@ -958,9 +958,9 @@ impl Zips {
     /// `version` signed by the run's key; returns its path.
     fn zip(&self, version: &str) -> PathBuf {
         let (manifest, sig) = self.signed(version);
-        let path = self.b.root.path().join(format!("verso-{version}.zip"));
+        let path = self.b.root.path().join(format!("zenverso-{version}.zip"));
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
-        let name = format!("verso/update/release/{version}/latest.json");
+        let name = format!("zenverso/update/release/{version}/latest.json");
         // The required `app` component's file, as its archive holds it.
         let unpacked = tempfile::tempdir().unwrap();
         let app = Manifest::parse(MANIFEST).unwrap().component("app").unwrap().clone();
@@ -991,7 +991,7 @@ impl Zips {
     /// The kept release slot `slot`, holding the manifest signed at `version`.
     fn keep(&self, slot: &str, version: &str) {
         let (manifest, sig) = self.signed(version);
-        let dir = self.b.root.path().join(format!("verso/update/release/{slot}"));
+        let dir = self.b.root.path().join(format!("zenverso/update/release/{slot}"));
         mkdir(&dir);
         std::fs::write(dir.join("latest.json"), manifest).unwrap();
         std::fs::write(dir.join("latest.json.minisig"), sig).unwrap();
@@ -1209,7 +1209,7 @@ impl Zips {
     }
 
     fn slot(&self, version: &str, file: &str) -> Vec<u8> {
-        std::fs::read(self.b.root.path().join(format!("verso/update/release/{version}/{file}"))).unwrap()
+        std::fs::read(self.b.root.path().join(format!("zenverso/update/release/{version}/{file}"))).unwrap()
     }
 }
 
@@ -1294,7 +1294,7 @@ fn staging_keeps_the_verified_release_from_either_source() {
     b.install("0.2.0", false, &[]);
     b.check(true);
     assert_eq!(b.download("0.3.0", CHARGED), DownloadState::Ready(v("0.3.0")));
-    let slot = |file: &str| std::fs::read(b.root.path().join(format!("verso/update/release/0.3.0/{file}"))).unwrap();
+    let slot = |file: &str| std::fs::read(b.root.path().join(format!("zenverso/update/release/0.3.0/{file}"))).unwrap();
     assert_eq!((slot("latest.json"), slot("latest.json.minisig")), (MANIFEST.to_vec(), SIG.as_bytes().to_vec()));
     // A failed download keeps nothing.
     let b = bench(serve_release());
@@ -1302,7 +1302,7 @@ fn staging_keeps_the_verified_release_from_either_source() {
     b.check(true);
     b.free.store(0, Ordering::Relaxed);
     assert!(matches!(b.download("0.3.0", CHARGED), DownloadState::Failed(DownloadError::NotEnoughSpace { .. })));
-    assert!(!b.root.path().join("verso/update/release").exists());
+    assert!(!b.root.path().join("zenverso/update/release").exists());
     // From files: the zip's own manifest and signature.
     let z = zips(serve(MANIFEST, SIG));
     z.b.install("0.1.0", false, &[]);
@@ -1317,12 +1317,12 @@ fn staging_keeps_the_verified_release_from_either_source() {
     z.b.free.store(0, Ordering::Relaxed);
     let job = z.files_job();
     assert!(matches!(z.b.run_job(job, CHARGED), DownloadState::Failed(DownloadError::NotEnoughSpace { .. })));
-    assert!(!z.b.root.path().join("verso/update/release").exists());
+    assert!(!z.b.root.path().join("zenverso/update/release").exists());
     z.b.free.store(1 << 40, Ordering::Relaxed);
     let job = z.files_job();
     assert_eq!(z.b.run_job(job, CHARGED), DownloadState::Ready(v("0.4.0")));
     for file in ["latest.json", "latest.json.minisig"] {
-        assert_eq!(z.slot("0.4.0", file), embedded(&format!("verso/update/release/0.4.0/{file}")), "{file}");
+        assert_eq!(z.slot("0.4.0", file), embedded(&format!("zenverso/update/release/0.4.0/{file}")), "{file}");
     }
 }
 
@@ -1342,7 +1342,7 @@ fn staging_from_files_records_what_a_download_does() {
 
 // Settling the files an update used (`files.rs`).
 
-const FROM_FILES_PATH: &str = "verso/update/from-files.json";
+const FROM_FILES_PATH: &str = "zenverso/update/from-files.json";
 
 impl Zips {
     /// Stages `0.4.0` from its zip (and the fonts file, if asked for); returns what was staged.
@@ -1401,9 +1401,9 @@ fn the_files_go_only_once_installed_carries_the_staged_hashes_and_verso_is_idle(
     assert_eq!(record["components"][1]["id"], "fonts");
     let files: Vec<_> =
         record["files"].as_array().unwrap().iter().map(|f| (f["folder"].as_str(), f["name"].as_str())).collect();
-    assert_eq!(files, [(Some("top"), Some("verso-0.4.0.zip")), (Some("top"), Some("fonts-0.3.0.tar.gz"))]);
+    assert_eq!(files, [(Some("top"), Some("zenverso-0.4.0.zip")), (Some("top"), Some("fonts-0.3.0.tar.gz"))]);
     let untouched = |why: &str| {
-        assert!(z.path("verso-0.4.0.zip").exists() && z.path("fonts-0.3.0.tar.gz").exists(), "{why}");
+        assert!(z.path("zenverso-0.4.0.zip").exists() && z.path("fonts-0.3.0.tar.gz").exists(), "{why}");
         assert!(z.recorded(), "{why}");
     };
     // Installed already carries the staged hashes; only what Verso is doing differs.
@@ -1416,7 +1416,7 @@ fn the_files_go_only_once_installed_carries_the_staged_hashes_and_verso_is_idle(
     z.idle();
     z.scan();
     untouched("staged on disk");
-    let staged_dir = z.path("verso/update/staged-away");
+    let staged_dir = z.path("zenverso/update/staged-away");
     std::fs::rename(z.b.staged_dir(), &staged_dir).unwrap();
     z.b.updates.inner.lock().unwrap().download = Some(DownloadState::Ready(v("0.4.0")));
     z.scan();
@@ -1433,7 +1433,7 @@ fn the_files_go_only_once_installed_carries_the_staged_hashes_and_verso_is_idle(
     untouched("on trial");
     std::fs::remove_file(z.path(launcher::TRIAL_PATH)).unwrap();
     z.scan();
-    assert!(!z.path("verso-0.4.0.zip").exists() && !z.path("fonts-0.3.0.tar.gz").exists());
+    assert!(!z.path("zenverso-0.4.0.zip").exists() && !z.path("fonts-0.3.0.tar.gz").exists());
     assert!(!z.recorded());
 }
 
@@ -1470,7 +1470,7 @@ fn start_refuses_while_settling_and_succeeds_once_it_ends() {
     std::fs::write(&pipe, record).unwrap();
     thread.join().unwrap();
     assert!(!z.b.updates.inner.lock().unwrap().settling);
-    assert!(!z.path("verso-0.4.0.zip").exists(), "settled");
+    assert!(!z.path("zenverso-0.4.0.zip").exists(), "settled");
     assert!(z.b.updates.start(job, None, &waker));
 }
 
@@ -1483,14 +1483,14 @@ fn a_running_check_does_not_stop_the_settle() {
     // The start-up scan races the start-up check, which is running by then.
     z.b.updates.inner.lock().unwrap().running = true;
     z.scan();
-    assert!(!z.recorded() && !z.path("verso-0.4.0.zip").exists());
+    assert!(!z.recorded() && !z.path("zenverso-0.4.0.zip").exists());
 }
 
 #[test]
 fn a_scan_with_only_the_installed_versions_slot_does_nothing() {
     let z = zips(serve(MANIFEST, SIG));
     z.b.install("0.1.0", false, &[]);
-    mkdir(&z.path("verso/update/release/0.1.0"));
+    mkdir(&z.path("zenverso/update/release/0.1.0"));
     assert!(!z.scan());
 }
 
@@ -1502,14 +1502,14 @@ fn a_changed_file_is_kept() {
     z.install(&staged);
     // The zip grew; the part file was written again later.
     std::io::Write::write_all(
-        &mut std::fs::OpenOptions::new().append(true).open(z.path("verso-0.4.0.zip")).unwrap(),
+        &mut std::fs::OpenOptions::new().append(true).open(z.path("zenverso-0.4.0.zip")).unwrap(),
         b"x",
     )
     .unwrap();
     let part = std::fs::File::options().write(true).open(z.path("fonts-0.3.0.tar.gz")).unwrap();
     part.set_modified(SystemTime::now() + Duration::from_secs(3600)).unwrap();
     z.scan();
-    assert!(z.path("verso-0.4.0.zip").exists() && z.path("fonts-0.3.0.tar.gz").exists());
+    assert!(z.path("zenverso-0.4.0.zip").exists() && z.path("fonts-0.3.0.tar.gz").exists());
     assert!(!z.recorded(), "the record goes all the same");
 }
 
@@ -1535,7 +1535,7 @@ fn a_rollback_and_a_hand_install_of_another_version_keep_the_files_but_the_same_
         z.idle();
         z.scan();
         let name = format!("{version} {components:?} parts {parts}");
-        assert_eq!(!z.path("verso-0.4.0.zip").exists(), goes, "{name}");
+        assert_eq!(!z.path("zenverso-0.4.0.zip").exists(), goes, "{name}");
         assert_eq!(parts && !goes, z.path("fonts-0.3.0.tar.gz").exists(), "{name}");
         assert!(!z.recorded(), "{name}");
     }
@@ -1547,14 +1547,14 @@ fn nothing_settles_or_prunes_while_installed_json_cannot_be_read() {
     z.b.install("0.1.0", false, &[]);
     let staged = z.stage_files(false);
     z.install(&staged);
-    mkdir(&z.path("verso/update/release/0.0.1"));
+    mkdir(&z.path("zenverso/update/release/0.0.1"));
     let installed = z.path(INSTALLED_PATH);
     std::fs::remove_file(&installed).unwrap();
     mkdir(&installed);
     z.b.updates.forget();
     assert!(!z.scan());
-    assert!(z.path("verso-0.4.0.zip").exists() && z.recorded());
-    assert!(z.path("verso/update/release/0.0.1").exists());
+    assert!(z.path("zenverso-0.4.0.zip").exists() && z.recorded());
+    assert!(z.path("zenverso/update/release/0.0.1").exists());
 }
 
 #[test]
@@ -1586,7 +1586,7 @@ fn another_staging_leaves_the_record_and_the_settle_deletes_or_forgets_by_the_ha
         }
         z.scan();
         assert!(!z.recorded(), "{name}");
-        assert_eq!(!z.path("verso-0.4.0.zip").exists(), carried, "{name}");
+        assert_eq!(!z.path("zenverso-0.4.0.zip").exists(), carried, "{name}");
     }
 }
 
@@ -1611,8 +1611,8 @@ fn a_file_staging_settles_the_record_of_the_update_before_only_when_installed_an
         }
         let name = format!("installed {installed} trial {trial}");
         assert_eq!(z.b.run_job(job, CHARGED), DownloadState::Ready(v("0.5.0")), "{name}");
-        assert_eq!(!z.path("verso-0.4.0.zip").exists(), goes, "{name}");
-        assert!(z.path("verso-0.5.0.zip").exists() && z.recorded(), "{name}");
+        assert_eq!(!z.path("zenverso-0.4.0.zip").exists(), goes, "{name}");
+        assert!(z.path("zenverso-0.5.0.zip").exists() && z.recorded(), "{name}");
         let record: serde_json::Value =
             serde_json::from_slice(&std::fs::read(z.path(FROM_FILES_PATH)).unwrap()).unwrap();
         assert_eq!(record["version"], "0.5.0", "{name}");
@@ -1642,7 +1642,7 @@ fn a_record_that_does_not_parse_is_dropped_and_deletes_nothing() {
     for bytes in ["not json", r#"{"format":2,"version":"0.4.0","components":[],"files":[]}"#] {
         write(&z.path(FROM_FILES_PATH), bytes);
         z.scan();
-        assert!(!z.recorded() && z.path("verso-0.4.0.zip").exists(), "{bytes}");
+        assert!(!z.recorded() && z.path("zenverso-0.4.0.zip").exists(), "{bytes}");
     }
 }
 
@@ -1651,11 +1651,11 @@ fn a_record_cannot_name_files_outside_the_drops() {
     let z = zips(serve(MANIFEST, SIG));
     z.b.install("0.4.0", false, &[("app", &component_hash("app"))]);
     let zip = z.zip("0.4.0");
-    mkdir(&z.path("verso-1"));
+    mkdir(&z.path("zenverso-1"));
     mkdir(&z.path("documents"));
     let meta = std::fs::symlink_metadata(&zip).unwrap();
     let mtime = |m: &std::fs::Metadata| m.modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_secs();
-    let link = z.path("documents/verso-0.4.0.zip");
+    let link = z.path("documents/zenverso-0.4.0.zip");
     std::os::unix::fs::symlink(&zip, &link).unwrap();
     let linked = std::fs::symlink_metadata(&link).unwrap();
     let absolute = zip.display().to_string();
@@ -1671,16 +1671,16 @@ fn a_record_cannot_name_files_outside_the_drops() {
     let notes_meta = std::fs::symlink_metadata(&notes).unwrap();
     // (folder, name, size, mtime): each would reach the zip, or look like it.
     let cases = [
-        ("top", "verso-1/../verso-0.4.0.zip".to_owned(), meta.len(), mtime(&meta)),
+        ("top", "zenverso-1/../zenverso-0.4.0.zip".to_owned(), meta.len(), mtime(&meta)),
         ("top", absolute, meta.len(), mtime(&meta)),
-        ("nowhere", "verso-0.4.0.zip".to_owned(), meta.len(), mtime(&meta)),
+        ("nowhere", "zenverso-0.4.0.zip".to_owned(), meta.len(), mtime(&meta)),
         ("top", "Book.epub".to_owned(), book_meta.len(), mtime(&book_meta)),
         ("top", "book.zip".to_owned(), notes_meta.len(), mtime(&notes_meta)),
-        ("top", format!("{}/../fonts-0.3.0.tar.gz", z.path("verso-1").display()), tar_meta.len(), mtime(&tar_meta)),
+        ("top", format!("{}/../fonts-0.3.0.tar.gz", z.path("zenverso-1").display()), tar_meta.len(), mtime(&tar_meta)),
         ("top", "sub/fonts-0.3.0.tar.gz".to_owned(), tar_meta.len(), mtime(&tar_meta)),
-        ("documents", "verso-0.4.0.zip".to_owned(), linked.len(), mtime(&linked)),
+        ("documents", "zenverso-0.4.0.zip".to_owned(), linked.len(), mtime(&linked)),
         // The record matches what the link points to: a followed link would delete.
-        ("documents", "verso-0.4.0.zip".to_owned(), meta.len(), mtime(&meta)),
+        ("documents", "zenverso-0.4.0.zip".to_owned(), meta.len(), mtime(&meta)),
     ];
     for (folder, name, size, mtime) in cases {
         let file = serde_json::json!({"folder": folder, "name": name, "size": size, "mtime": mtime});
@@ -1696,7 +1696,7 @@ fn a_record_cannot_name_files_outside_the_drops() {
     }
     // A record with no components carries everything, so it must not count.
     let file =
-        serde_json::json!({"folder": "top", "name": "verso-0.4.0.zip", "size": meta.len(), "mtime": mtime(&meta)});
+        serde_json::json!({"folder": "top", "name": "zenverso-0.4.0.zip", "size": meta.len(), "mtime": mtime(&meta)});
     let record = serde_json::json!({"format": 1, "version": "0.4.0", "components": [], "files": [file]});
     write(&z.path(FROM_FILES_PATH), &record.to_string());
     z.scan();
@@ -1715,7 +1715,7 @@ fn a_settle_leaves_state_json_alone_and_hints_gain_nothing_from_the_file() {
     let before = std::fs::read(&path).unwrap();
     let offers = z.b.updates.offers();
     assert!(z.scan());
-    assert!(!z.path("verso-0.4.0.zip").exists() && !z.recorded(), "settled");
+    assert!(!z.path("zenverso-0.4.0.zip").exists() && !z.recorded(), "settled");
     assert_eq!(std::fs::read(&path).unwrap(), before, "state.json byte for byte");
     // Downloads' rows may now come from the kept release; hints never do.
     assert!(z.b.updates.hint_rows().is_empty(), "hints read only state.modules");
@@ -1727,7 +1727,7 @@ fn a_settle_leaves_state_json_alone_and_hints_gain_nothing_from_the_file() {
 fn pruning_keeps_the_installed_go_backs_and_a_staged_versions_slots() {
     let z = zips(serve(MANIFEST, SIG));
     z.b.install("0.1.0", false, &[]);
-    let release = z.path("verso/update/release");
+    let release = z.path("zenverso/update/release");
     let slot = |version: &str| release.join(version);
     let staged = z.stage_files(false);
     for old in ["0.0.9", "0.2.0", "notes"] {
@@ -1799,7 +1799,7 @@ fn downloads_rows_come_from_the_kept_manifest_unless_a_newer_offer_is_known() {
 fn a_kept_slot_that_is_unsigned_too_big_or_another_version_is_ignored() {
     let z = zips(serve(MANIFEST, SIG));
     z.b.install("0.4.0", false, &[("app", &component_hash("app"))]);
-    let slot = z.path("verso/update/release/0.4.0");
+    let slot = z.path("zenverso/update/release/0.4.0");
     let good = |z: &Zips| {
         z.keep("0.4.0", "0.4.0");
         z.scan();
@@ -1935,14 +1935,14 @@ fn a_module_installs_from_its_part_file_without_wifi_and_stages_what_online_does
     assert_eq!(record["components"][0], serde_json::json!({"id": "fonts", "hash": component_hash("fonts")}));
     assert_eq!(record["files"].as_array().unwrap().len(), 1);
     assert_eq!(record["files"][0]["name"], "fonts-0.3.0.tar.gz");
-    assert_eq!(std::fs::read_dir(z.path("verso/update/release")).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(z.path("zenverso/update/release")).unwrap().count(), 1);
 
     // Once installed, only that file goes: a zip of the installed version stays.
     z.zip("0.3.0");
     z.install(&staged);
     z.scan();
     assert!(!z.path("fonts-0.3.0.tar.gz").exists() && !z.recorded());
-    assert!(z.path("verso-0.3.0.zip").exists());
+    assert!(z.path("zenverso-0.3.0.zip").exists());
     // An installed part has no file row, and a job started before is refused.
     assert!(z.module_job().is_none());
     assert_eq!(z.b.run_job(job, CHARGED), DownloadState::Failed(DownloadError::Module(ModuleRefusal::Installed)));
@@ -1963,7 +1963,7 @@ fn a_module_job_first_deletes_the_files_of_an_update_that_is_installed() {
         let mtime = m.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
         let record = serde_json::json!({"format": 1, "version": "0.3.0",
             "components": [{"id": "app", "hash": component_hash("app")}],
-            "files": [{"folder": "top", "name": "verso-0.3.0.zip", "size": m.len(), "mtime": mtime}]});
+            "files": [{"folder": "top", "name": "zenverso-0.3.0.zip", "size": m.len(), "mtime": mtime}]});
         write(&z.path(FROM_FILES_PATH), &record.to_string());
         if trial {
             write(&z.path(launcher::TRIAL_PATH), "1");

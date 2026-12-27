@@ -81,6 +81,7 @@ impl Screen for Reader {
                     Action::None
                 }
             },
+            TopDrawerBookAction::Go(_) => Action::None,
             TopDrawerBookAction::Search => {
                 self.open_search(None, cx);
                 Action::None

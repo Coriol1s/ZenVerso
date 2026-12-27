@@ -43,7 +43,7 @@ fn note(tile: Tile, l10n: L10n) -> String {
         Tile::Transfer => l10n.t("drawer-tile-transfer-note").into_owned(),
         Tile::Calibre => l10n.t("drawer-tile-calibre-note").into_owned(),
         Tile::Plugins => "KOReader plugins, for the open book too".into(),
-        Tile::Launcher => "Your shortcuts and pinned plugins".into(),
+        Tile::Restart => "Closes ZenVerso and starts it again".into(),
         Tile::Settings => l10n.t("drawer-tile-settings-note").into_owned(),
         Tile::Sleep => l10n.t("drawer-tile-sleep-note").into_owned(),
         Tile::Exit => l10n.fmt("drawer-tile-exit-note", &[("device", crate::platform::device_name().into())]),
@@ -551,14 +551,14 @@ mod tests {
         store
             .update_settings(|st| {
                 st.drawer_tiles = fix_drawer_tiles(
-                    Tile::ALL.into_iter().filter(|&k| !matches!(k, Tile::Sync | Tile::Screenshot | Tile::Calibre)),
+                    Tile::ALL.into_iter().filter(|&k| !matches!(k, Tile::Sync | Tile::Screenshot | Tile::Calibre | Tile::Plugins | Tile::Restart)),
                 );
                 st.progress_sync.on = true;
             })
             .unwrap();
         let mut s = DrawerScreen::new(&t, PW, store.clone());
         draw(&mut s, &t, PW);
-        assert_eq!(s.tiles.more(), [Tile::Sync, Tile::Screenshot, Tile::Calibre]);
+        assert_eq!(s.tiles.more(), [Tile::Sync, Tile::Screenshot, Tile::Calibre, Tile::Plugins, Tile::Restart]);
         let page = s.pages.iter().position(|p| s.lines[p.clone()].contains(&Line::More(0))).unwrap();
         s.pager.set(page, s.pages.len());
         s.place(&t);

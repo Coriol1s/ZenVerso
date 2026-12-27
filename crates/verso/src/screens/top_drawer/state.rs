@@ -53,6 +53,8 @@ impl TopDrawer {
             l10n,
             press_net: None,
             ssh_recheck: SshRecheck::new(now),
+            zen: None,
+            replace: false,
         };
         drawer.read_clock(now);
         if let Some(light) = light {
@@ -263,7 +265,12 @@ impl TopDrawer {
             page_buttons: self.swap_page_buttons.is_some(),
             sync: self.sync,
         };
-        shown_tiles(&self.chosen, support)
+        let mut tiles = shown_tiles(&self.chosen, support);
+        // The menu has Settings in a tab of its own.
+        if self.zen.is_some() {
+            tiles.retain(|t| *t != Tile::Settings);
+        }
+        tiles
     }
 
     /// One step per powerd step, like the Kindle's own sliders.
@@ -332,6 +339,7 @@ impl TopDrawer {
                 self.switch_hits[i] = switch.at_least(0, t.target);
             }
         }
+        self.zen_place(t);
     }
 
     /// The ambient reading moved the level: the Light slider (and its value)

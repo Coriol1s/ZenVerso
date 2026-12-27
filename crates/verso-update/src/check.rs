@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// Where the last check's result lives, relative to the storage root.
-pub const STATE_PATH: &str = "verso/update/state.json";
+pub const STATE_PATH: &str = "zenverso/update/state.json";
 /// The component holding the app itself. Its version is the release version.
 pub const APP: &str = "app";
 /// Automatic checks run at most this often (seconds, whole hours)…
@@ -99,7 +99,7 @@ impl Module {
     /// Installs fonts, which crengine registers at start: every book lays
     /// out again once after the module is installed or removed.
     pub fn has_fonts(&self) -> bool {
-        self.install == "verso/fonts" || self.install.starts_with("verso/fonts/")
+        self.install == "zenverso/fonts" || self.install.starts_with("zenverso/fonts/")
     }
 }
 
@@ -390,7 +390,7 @@ mod tests {
         let components = tags
             .iter()
             .enumerate()
-            .map(|(i, (id, tag))| component(id, "verso", format!("{id}{tag}").as_bytes(), 100 * (i as u64 + 1)))
+            .map(|(i, (id, tag))| component(id, "zenverso", format!("{id}{tag}").as_bytes(), 100 * (i as u64 + 1)))
             .collect();
         let m = Manifest {
             format: FORMAT,
@@ -647,7 +647,7 @@ mod tests {
         );
         assert_eq!((modules[0].download, modules[0].unpacked), (200, 12000));
         assert_eq!((&modules[0].min_app, &modules[0].hash), (&Some(v("0.3.0")), &m.components[1].hash));
-        assert_eq!(modules[0].install, "verso");
+        assert_eq!(modules[0].install, "zenverso");
         assert_eq!(State::parse(&serde_json::to_vec(&state).unwrap()).unwrap(), state);
         // A state.json from before modules: an empty list.
         let old = br#"{"checked":5,"attempted":5,"newest_seen":"0.2.0","skipped":["0.1.0"]}"#;
@@ -798,7 +798,7 @@ mod tests {
                 hash: hash.to_string(),
                 required,
                 min_app,
-                install: "verso".to_string(),
+                install: "zenverso".to_string(),
                 name: String::new(),
                 description: String::new(),
                 archive: Archive { url: "x.tar.gz".to_string(), size: archive_size, sha256: "0".repeat(64) },

@@ -712,7 +712,7 @@ redact_stream() {
                 pos += base
                 base = pos + length(storage[i])
                 rest = substr(s, base + 1)
-                if (rest ~ /^(extensions\/)?verso([\/":]|$)/) continue
+                if (rest ~ /^(extensions\/)?(zen)?verso(-backups)?([\/":]|$)/) continue
                 if (at == 0 || pos < at) {
                     at = pos
                     at_len = length(storage[i])

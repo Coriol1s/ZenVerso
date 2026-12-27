@@ -28,6 +28,8 @@ pub struct OpenBook {
     pub place: String,
 }
 static OPEN: Mutex<Option<OpenBook>> = Mutex::new(None);
+/// A book picked in KOReader's own lists, for the app to open.
+static PICKED: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// Where KOReader left that book, for the reader to follow.
 static RETURNED: Mutex<Option<(String, String)>> = Mutex::new(None);
 
@@ -36,6 +38,9 @@ pub fn set_open(book: Option<OpenBook>) {
 }
 pub fn open_book() -> Option<OpenBook> {
     OPEN.lock_unpoisoned().clone()
+}
+pub fn take_picked() -> Option<PathBuf> {
+    PICKED.lock_unpoisoned().take()
 }
 /// KOReader's last place in book `id`, once.
 pub fn take_returned(id: &str) -> Option<String> {
@@ -49,6 +54,8 @@ pub struct Request {
     pub book: Option<OpenBook>,
     /// The plugin whose menu opens at once (`calibre` for `calibre.koplugin`).
     pub plugin: Option<String>,
+    /// The entry of KOReader's menu that opens at once, by its id.
+    pub menu: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +155,9 @@ impl Host {
         if let Some(plugin) = &request.plugin {
             command.env("ZEN_PLUGIN", plugin);
         }
+        if let Some(id) = &request.menu {
+            command.env("ZEN_MENU", id);
+        }
         if let Some(book) = &request.book {
             // Verso writes a PDF's or comic's place as `pdf:<page>`.
             command.env("ZEN_BOOK", &book.path).env("ZEN_PLACE", book.place.trim_start_matches("pdf:"));
@@ -168,6 +178,10 @@ impl Host {
                         if let Some(id) = &id {
                             *RETURNED.lock_unpoisoned() = Some((id.clone(), place));
                         }
+                        continue;
+                    }
+                    Message::Picked(path) => {
+                        *PICKED.lock_unpoisoned() = Some(path);
                         continue;
                     }
                     Message::Unknown => continue,
@@ -240,6 +254,7 @@ impl Drop for Host {
 enum Message {
     Event(Event),
     Place(String),
+    Picked(PathBuf),
     Unknown,
 }
 fn parse(message: &str) -> Message {
@@ -250,6 +265,10 @@ fn parse(message: &str) -> Message {
         "R" => Message::Event(Event::Ready),
         "G" => match message.get(2..) {
             Some(place) if place.starts_with('/') => Message::Place(place.to_owned()),
+            _ => Message::Unknown,
+        },
+        "B" => match message.get(2..) {
+            Some(path) if path.starts_with('/') => Message::Picked(path.into()),
             _ => Message::Unknown,
         },
         "N" => match parts.next().and_then(|n| n.parse::<u32>().ok()) {
@@ -285,5 +304,6 @@ mod tests {
         assert!(matches!(parse("G /body/p[1]/text().0"), Message::Place(p) if p == "/body/p[1]/text().0"));
         assert!(matches!(parse("N 12"), Message::Place(p) if p == "pdf:12"));
         assert!(matches!(parse("G "), Message::Unknown));
+        assert!(matches!(parse("B /mnt/us/A b.epub"), Message::Picked(p) if p == Path::new("/mnt/us/A b.epub")));
     }
 }

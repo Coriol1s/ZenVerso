@@ -17,7 +17,7 @@ pub const MAX_DETAILS: usize = 16_000;
 pub const MAX_MANIFEST_BYTES: usize = 1 << 20;
 pub const MAX_SIGNATURE_BYTES: usize = 4096;
 /// Where `installed.json` lives, relative to the storage root (`/mnt/us`).
-pub const INSTALLED_PATH: &str = "verso/installed.json";
+pub const INSTALLED_PATH: &str = "zenverso/installed.json";
 /// File modes a component may give its files: plain or executable.
 pub const MODE_FILE: u32 = 0o644;
 pub const MODE_EXEC: u32 = 0o755;
@@ -335,11 +335,11 @@ mod tests {
             notes: "Faster page turns.".into(),
             details: "## Reading\n- Faster page turns.".into(),
             components: vec![
-                component("app", "verso", vec![file("verso", b"binary", MODE_EXEC)]),
-                component("launcher", "verso", vec![file("verso.sh", b"#!/bin/sh", MODE_EXEC)]),
+                component("app", "zenverso", vec![file("verso", b"binary", MODE_EXEC)]),
+                component("launcher", "zenverso", vec![file("verso.sh", b"#!/bin/sh", MODE_EXEC)]),
                 component(
                     "fonts",
-                    "verso/fonts",
+                    "zenverso/fonts",
                     vec![file("A.ttf", b"a", MODE_FILE), file("LICENSE.txt", b"ofl", MODE_FILE)],
                 ),
             ],
@@ -429,7 +429,7 @@ mod tests {
         let mut m = manifest();
         let files =
             vec![file("OFL.txt", b"a", MODE_FILE), file("a.txt", b"b", MODE_FILE), file("ofl.txt", b"c", MODE_FILE)];
-        m.components[2] = component("fonts", "verso/fonts", files);
+        m.components[2] = component("fonts", "zenverso/fonts", files);
         assert!(m.validate().is_err());
     }
 
@@ -448,7 +448,7 @@ mod tests {
             c.hash = component_hash(&c.install, &c.files);
             assert!(m.validate().is_err(), "install {path:?}");
         }
-        assert!(is_safe_path("verso/data/cre/hyph/Russian_EnUS.pattern"));
+        assert!(is_safe_path("zenverso/data/cre/hyph/Russian_EnUS.pattern"));
         assert!(is_safe_path("Ру сский.txt"));
     }
 
@@ -456,19 +456,19 @@ mod tests {
     fn rejects_overlapping_components() {
         // Two components owning one file.
         let mut m = manifest();
-        m.components[1] = component("launcher", "verso", vec![file("verso", b"x", MODE_FILE)]);
+        m.components[1] = component("launcher", "zenverso", vec![file("verso", b"x", MODE_FILE)]);
         assert!(m.validate().is_err());
         // A file where another component needs a folder.
         let mut m = manifest();
-        m.components[1] = component("launcher", "verso/verso", vec![file("x", b"x", MODE_FILE)]);
+        m.components[1] = component("launcher", "zenverso/verso", vec![file("x", b"x", MODE_FILE)]);
         assert!(m.validate().is_err());
-        // The same, with a path sorting between them ("verso/verso.sh").
+        // The same, with a path sorting between them ("zenverso/verso.sh").
         let mut m = manifest();
-        m.components[2] = component("fonts", "verso/verso", vec![file("x", b"x", MODE_FILE)]);
+        m.components[2] = component("fonts", "zenverso/verso", vec![file("x", b"x", MODE_FILE)]);
         assert!(m.validate().is_err());
         // Sharing a folder is fine.
         let mut m = manifest();
-        m.components[1] = component("launcher", "verso", vec![file("versos", b"x", MODE_FILE)]);
+        m.components[1] = component("launcher", "zenverso", vec![file("versos", b"x", MODE_FILE)]);
         m.validate().unwrap();
     }
 
@@ -519,7 +519,7 @@ mod tests {
         // Tiny pool so case collisions and case-variant ancestors are common.
         let path = r#gen::constant_from(["a", "A", "a/b", "A/b", "b", "B"]);
         let one_component = |id: &'static str| {
-            let install = r#gen::constant_from(["verso", "Verso", "verso/fonts", "VERSO"]);
+            let install = r#gen::constant_from(["verso", "Verso", "zenverso/fonts", "VERSO"]);
             r#gen::tuple((install, r#gen::vec(path.clone(), 1..=2))).map(move |(install, paths)| {
                 let mut files: Vec<FileEntry> =
                     paths.iter().map(|p| file(p, format!("{id}:{p}").as_bytes(), MODE_FILE)).collect();
@@ -566,8 +566,8 @@ mod tests {
             notes: String::new(),
             details: String::new(),
             components: vec![
-                component("app", "verso", vec![file("a", b"a", MODE_FILE)]),
-                component("fonts", "verso", vec![file("A/b", b"b", MODE_FILE)]),
+                component("app", "zenverso", vec![file("a", b"a", MODE_FILE)]),
+                component("fonts", "zenverso", vec![file("A/b", b"b", MODE_FILE)]),
             ],
         })
         .check();
@@ -697,7 +697,7 @@ mod tests {
     /// A small file list with distinct paths, plus a permutation of it.
     fn file_list_gen() -> Gen<(String, Vec<FileEntry>, Vec<FileEntry>)> {
         let files = r#gen::unique_vec_by(file_entry_gen(), 1..=4usize, |f| f.path.clone());
-        let install = r#gen::constant_from(["verso", "verso/fonts", "x"]);
+        let install = r#gen::constant_from(["verso", "zenverso/fonts", "x"]);
         let flip = r#gen::u8_range(0..=1u8);
         r#gen::tuple((install, files, flip)).map(|(install, mut files, flip)| {
             let mut permuted = files.clone();

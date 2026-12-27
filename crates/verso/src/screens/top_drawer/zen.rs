@@ -1,0 +1,711 @@
+//! ZenOS's look for the drawer: a row of nine tabs, with Controls (round
+//! buttons and one slider for brightness and warmth) under the first and
+//! plain lists under the others. Controls is the drawer itself, placed and
+//! drawn differently: its tiles, sliders and rotation panel take their
+//! touches in `input.rs`.
+use super::*;
+use crate::gfx::{TextStyle, Weight};
+use crate::screens::settings::PageId;
+use crate::store::Store;
+use crate::ui::theme::INK3;
+use crate::zen::{Config, Tab, host, plugins};
+
+/// Where a list entry leads when the drawer has no event of its own for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Go {
+    Home,
+    /// Library, in one of its views.
+    View(Tab),
+    Search,
+    LastBook,
+    Rescan,
+    Online,
+    Highlights,
+    Stats,
+    Plugins,
+    Setup,
+    /// KOReader's own screens: its file list, or one entry of its menu with
+    /// the panel's title.
+    Koreader,
+    Menu(&'static str, &'static str),
+    /// `TopDrawer::plugin(i)`.
+    Plugin(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    Do(DrawerEvent),
+    Open(Sub),
+    Tab(usize),
+    Back,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sub {
+    Views,
+    Help,
+    Exit,
+}
+#[derive(Clone, Debug)]
+struct Item {
+    label: String,
+    act: Act,
+    more: bool,
+    check: Option<bool>,
+    /// A line under it.
+    ends: bool,
+}
+fn item(label: impl Into<String>, act: Act) -> Item {
+    Item { label: label.into(), act, more: false, check: None, ends: false }
+}
+fn go(label: &str, go: Go) -> Item {
+    item(label, Act::Do(DrawerEvent::Zen(go)))
+}
+fn page(label: &str, page: PageId) -> Item {
+    item(label, Act::Do(DrawerEvent::OpenSettings(page))).more()
+}
+impl Item {
+    fn more(mut self) -> Self {
+        self.more = true;
+        self
+    }
+    fn ends(mut self) -> Self {
+        self.ends = true;
+        self
+    }
+}
+
+const TABS: [Icon; 9] = [
+    Icon::ZenControls,
+    Icon::Launcher,
+    Icon::ZenFiles,
+    Icon::ZenGear,
+    Icon::ZenTools,
+    Icon::ZenSearch,
+    Icon::ZenMenu,
+    Icon::ZenRing,
+    Icon::ZenHome,
+];
+const CONTROLS: usize = 0;
+const LAUNCHER: usize = 1;
+const TOOLS: usize = 4;
+const SEARCH: usize = 5;
+const HOME: usize = 8;
+
+/// KOReader's own order for Tools; other plugins follow by name.
+const ORDER: [&str; 12] = [
+    "readtimer",
+    "storefront",
+    "calibre",
+    "exporter",
+    "statistics",
+    "cloudstorage",
+    "movetoarchive",
+    "wallabag",
+    "newsdownloader",
+    "texteditor",
+    "profiles",
+    "qrclipboard",
+];
+/// Part of KOReader's device or file list, which ZenVerso replaces: they add
+/// nothing to its Tools menu.
+const ELSEWHERE: [&str; 17] = [
+    "autodim",
+    "autostandby",
+    "autosuspend",
+    "autowarmth",
+    "autofrontlight",
+    "batterystat",
+    "coverbrowser",
+    "coverimage",
+    "externalkeyboard",
+    "gestures",
+    "hello",
+    "hotkeys",
+    "keepalive",
+    "opds",
+    "SSH",
+    "systemstat",
+    "vocabbuilder",
+];
+
+const TAB_MM: f32 = 9.1;
+const ROW_MM: f32 = 9.0;
+const FOOT_MM: f32 = 8.6;
+const ROWS: usize = 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hit {
+    Tab(usize),
+    Row(usize),
+    Previous,
+    Next,
+    Handle,
+    Less,
+    More,
+    /// The switch: brightness (false) or warmth.
+    Side(bool),
+}
+
+pub(super) struct ZenMenu {
+    store: Store,
+    tab: usize,
+    sub: Option<Sub>,
+    items: Vec<Item>,
+    page: usize,
+    /// Folder name and title, in the order Tools shows them.
+    plugins: Option<Vec<(String, String)>>,
+    pinned: Vec<(String, String)>,
+    pressed: Option<Hit>,
+    /// The slider moves warmth.
+    warm: bool,
+    places: Vec<(Hit, Rect)>,
+    level: Rect,
+    text: TextStyle,
+}
+
+impl ZenMenu {
+    fn load_plugins(&mut self) {
+        if self.plugins.is_some() {
+            return;
+        }
+        let pinned = Config::load(&self.store).pinned;
+        let mut all: Vec<_> = plugins::installed(&self.store)
+            .into_iter()
+            .filter(|p| p.enabled && !ELSEWHERE.contains(&p.name.as_str()))
+            .map(|p| (p.name, p.title))
+            .collect();
+        let place = |name: &str| ORDER.iter().position(|o| *o == name).unwrap_or(ORDER.len());
+        all.sort_by_key(|(name, title)| (place(name), title.to_lowercase()));
+        self.pinned = pinned.iter().filter_map(|name| all.iter().find(|(n, _)| n == name).cloned()).collect();
+        self.plugins = Some(all);
+    }
+    fn plugin(&self, name: &str) -> Option<usize> {
+        self.plugins.as_ref()?.iter().position(|(n, _)| n == name)
+    }
+
+    fn list(&self, dark: bool, book: Option<&TopDrawerBook>) -> Vec<Item> {
+        let koreader = host::koreader().is_some();
+        if let Some(sub) = self.sub {
+            let (title, rows) = match sub {
+                Sub::Views => (
+                    "Library view",
+                    vec![
+                        go("Folders", Go::View(Tab::Library)),
+                        go("All books", Go::View(Tab::Books)),
+                        go("Authors", Go::View(Tab::Authors)),
+                        go("Series", Go::View(Tab::Series)),
+                        go("Genres", Go::View(Tab::Genres)),
+                    ],
+                ),
+                Sub::Help => (
+                    "Help",
+                    vec![
+                        page("User guide and gestures", PageId::Help).ends(),
+                        item("Save a problem report", Act::Do(DrawerEvent::Report)),
+                        page("About", PageId::About),
+                    ],
+                ),
+                Sub::Exit => (
+                    "Exit",
+                    vec![
+                        item("Sleep", Act::Do(DrawerEvent::Sleep)),
+                        item("Restart ZenVerso", Act::Do(DrawerEvent::Restart)),
+                        item("Exit to the Kindle", Act::Do(DrawerEvent::Exit)),
+                    ],
+                ),
+            };
+            return std::iter::once(item(format!("‹  {title}"), Act::Back).ends()).chain(rows).collect();
+        }
+        let mut rows = match self.tab {
+            2 => vec![
+                item("Library view", Act::Open(Sub::Views)).more().ends(),
+                go("Rescan the Kindle for books", Go::Rescan),
+                page("Library folders", PageId::LibraryFolders),
+                page("Covers", PageId::Covers),
+                page("Progress bars", PageId::ProgressBars).ends(),
+                item("Send books over Wi-Fi", Act::Do(DrawerEvent::Transfer)),
+            ],
+            3 => vec![
+                item("Frontlight", Act::Tab(CONTROLS)),
+                Item { check: Some(dark), ..item("Night mode", Act::Do(DrawerEvent::DarkMode(!dark))) }.ends(),
+                page("Network", PageId::Wifi),
+                page("Screen", PageId::Display).ends(),
+                page("Taps and gestures", PageId::TapZones),
+                page("Navigation", PageId::Pages),
+                page("Document", PageId::Reading).ends(),
+                page("Language", PageId::Language),
+                page("Device", PageId::Advanced),
+            ],
+            TOOLS => vec![go("Browse and install plugins", Go::Plugins)],
+            SEARCH => vec![
+                page("Settings", PageId::Lookup).ends(),
+                go("File search", Go::Search),
+                go("Find books online", Go::Online).ends(),
+            ],
+            6 => vec![
+                go("History", Go::View(Tab::Books)),
+                go("Open last document", Go::LastBook).ends(),
+                go("Favorites", Go::Menu("favorites", "Favorites")),
+                go("Collections", Go::Menu("collections", "Collections")),
+                go("Bookmark browser", Go::Highlights).ends(),
+                page("Update", PageId::Updates),
+                item("Help", Act::Open(Sub::Help)).more().ends(),
+                item("Exit", Act::Open(Sub::Exit)).more(),
+            ],
+            7 => vec![
+                go("Home", Go::Setup).more(),
+                page("Library", PageId::Library),
+                page("Reader", PageId::Reading),
+                page("Interface", PageId::Interface),
+                item("General", Act::Do(DrawerEvent::Settings)).more(),
+                go("Import, backup and restore", Go::Setup).more(),
+                go("Reading statistics", Go::Stats),
+                page("About", PageId::About),
+            ],
+            _ => Vec::new(),
+        };
+        if self.tab == TOOLS {
+            for (i, (name, title)) in self.plugins.iter().flatten().enumerate() {
+                // Verso's own do these natively.
+                rows.push(match name.as_str() {
+                    "calibre" => item(title, Act::Do(DrawerEvent::Calibre)).more(),
+                    "statistics" => go(title, Go::Stats).more(),
+                    _ => go(title, Go::Plugin(i)).more(),
+                });
+            }
+        }
+        if self.tab == SEARCH {
+            if book.is_some_and(|b| b.searchable) {
+                rows.insert(1, item("Search in this book", Act::Do(DrawerEvent::Search)));
+            }
+            if koreader {
+                let ids = [
+                    ("dictionary_lookup", "Dictionary lookup"),
+                    ("dictionary_lookup_history", "Dictionary lookup history"),
+                    ("vocabbuilder", "Vocabulary builder"),
+                    ("wikipedia_lookup", "Wikipedia lookup"),
+                    ("find_book_in_calibre_catalog", "Calibre metadata search"),
+                    ("opds", "OPDS catalog"),
+                ];
+                rows.extend(ids.map(|(id, title)| go(title, Go::Menu(id, title))));
+            }
+            rows.push(page("My catalogs", PageId::Catalogs));
+        }
+        if self.tab == 7 && koreader {
+            rows.insert(6, go("KOReader", Go::Koreader).more());
+        }
+        if self.tab == 2 && koreader {
+            rows.push(go("Browse files", Go::Koreader));
+        }
+        if !koreader {
+            rows.retain(|r| !matches!(r.act, Act::Do(DrawerEvent::Zen(Go::Menu(..)))));
+        }
+        rows
+    }
+    /// The launcher's buttons: ZenVerso's screens, then pinned plugins.
+    fn buttons(&self) -> Vec<(Icon, String, DrawerEvent)> {
+        let mut buttons = vec![
+            (Icon::Globe, "Get books".to_owned(), DrawerEvent::Zen(Go::Online)),
+            (Icon::Highlighter, "Highlights".into(), DrawerEvent::Zen(Go::Highlights)),
+            (Icon::Stats, "Stats".into(), DrawerEvent::Zen(Go::Stats)),
+            (Icon::Transfer, "Transfer".into(), DrawerEvent::Transfer),
+            (Icon::Plug, "Plugins".into(), DrawerEvent::Zen(Go::Plugins)),
+        ];
+        let plugin = |(name, title): &(String, String)| {
+            Some((Icon::Pin, title.clone(), DrawerEvent::Zen(Go::Plugin(self.plugin(name)?))))
+        };
+        buttons.extend(self.pinned.iter().filter_map(plugin));
+        buttons
+    }
+    fn pages(&self) -> usize {
+        self.items.len().div_ceil(ROWS).max(1)
+    }
+}
+
+/// `n` round buttons in rows of at most five, the first row the longest.
+fn buttons(t: &Theme, area: Rect, n: usize) -> (Vec<Rect>, i32) {
+    let (h, gap) = (t.mm(17.0), t.mm(2.0));
+    let per_row = if n <= 5 { n.max(1) } else { n.div_ceil(n.div_ceil(5)) };
+    let w = area.w / per_row as i32;
+    let cell = |i: usize| {
+        let (row, column) = ((i / per_row) as i32, (i % per_row) as i32);
+        Rect::new(area.x + column * w, area.y + row * (h + gap), w, h)
+    };
+    let rows = n.div_ceil(per_row) as i32;
+    ((0..n).map(cell).collect(), rows * (h + gap) - gap)
+}
+fn draw_button(cx: &mut DrawCx, r: Rect, icon: Icon, label: &str, on: bool, pressed: bool, pending: bool) {
+    let t = cx.theme;
+    let radius = t.mm(5.5);
+    let (x, y) = (r.center().x, r.y + radius);
+    let dark = on != pressed;
+    if dark {
+        cx.canvas.fill_circle(x as f32, y as f32, radius as f32, INK);
+    }
+    cx.canvas.stroke_circle(x as f32, y as f32, radius as f32, t.border as f32, if pending { LINE } else { INK });
+    let size = t.mm(5.4);
+    let ink = if dark { PAPER } else if pending { INK3 } else { INK };
+    cx.icon(icon, Rect::new(x - size / 2, y - size / 2, size, size), size, ink);
+    let text = Rect::new(r.x + 2, y + radius + t.mm(0.6), r.w - 4, t.mm(4.8));
+    let style = crate::ui::widgets::button::shrink_to(cx.text, label, t.small, text.w, 0.75);
+    cx.line(label, style, text, HAlign::Center);
+    if pressed {
+        cx.hint(r, RefreshMode::Fast);
+    }
+}
+
+impl TopDrawer {
+    pub fn with_zen(mut self, t: &Theme, store: Store) -> Self {
+        let text = TextStyle::new(t.mm(3.75) as f32, Weight::Regular, crate::gfx::Family::Sans);
+        self.zen = Some(ZenMenu {
+            store,
+            tab: CONTROLS,
+            sub: None,
+            items: Vec::new(),
+            page: 0,
+            plugins: None,
+            pinned: Vec::new(),
+            pressed: None,
+            warm: false,
+            places: Vec::new(),
+            level: Rect::default(),
+            text,
+        });
+        self.place(t);
+        self
+    }
+    pub fn plugin(&self, i: usize) -> Option<(String, String)> {
+        self.zen.as_ref()?.plugins.as_ref()?.get(i).cloned()
+    }
+    /// What a touch changed without an event.
+    pub(crate) fn zen_state(&self) -> impl PartialEq + use<> {
+        self.zen.as_ref().map(|z| (z.pressed, z.tab, z.page, z.sub, z.warm))
+    }
+
+    /// Puts the open tab in the layout's place.
+    pub(super) fn zen_place(&mut self, t: &Theme) {
+        let Some(zen) = &mut self.zen else { return };
+        let screen = self.screen;
+        let tab_h = t.mm(TAB_MM);
+        zen.places.clear();
+        let n = TABS.len() as i32;
+        for i in 0..TABS.len() {
+            let (a, b) = (screen.w * i as i32 / n, screen.w * (i as i32 + 1) / n);
+            zen.places.push((Hit::Tab(i), Rect::new(screen.x + a, screen.y, b - a, tab_h)));
+        }
+        if matches!(zen.tab, TOOLS | LAUNCHER) {
+            zen.load_plugins();
+        }
+        let out = Rect::new(-4000, -4000, 1, 1);
+        let m = t.mm(2.6);
+        let area = Rect::new(screen.x + m, screen.y + tab_h, screen.w - 2 * m, screen.h - tab_h);
+        let layout = &mut self.layout;
+        layout.dividers.clear();
+        layout.ssh_note = None;
+        layout.status = Rect { h: t.mm(6.0), y: area.y + t.mm(1.0), ..area };
+        for s in [&mut self.light, &mut self.warmth].into_iter().flatten() {
+            s.place(out, t);
+        }
+        (self.switch_hits, self.auto_rect, self.auto_hit) = ([out; 2], None, out);
+        (self.back, self.search) = (None, None);
+        let mut y;
+        if zen.tab == CONTROLS && self.rotation_open {
+            y = area.y + t.mm(3.0);
+            let h = RotationPanel::height(t, self.auto_rotate.is_some()).max(t.mm(30.0));
+            let r = Rect { x: screen.x + t.margin, w: screen.w - 2 * t.margin, y, h };
+            layout.tiles = vec![out; self.tiles.len()];
+            self.rotation = RotationPanel::new(t, r, self.orientation, self.auto_rotate, self.l10n);
+            y += h;
+        } else if zen.tab == CONTROLS {
+            y = layout.status.bottom() + t.mm(2.0);
+            let (rects, h) = buttons(t, Rect { y, ..area }, self.tiles.len());
+            layout.tiles = rects;
+            y += h;
+            let side = zen.warm && self.warmth.is_some();
+            let has_warmth = self.warmth.is_some();
+            if let Some(slider) = if side { &mut self.warmth } else { &mut self.light } {
+                y += t.mm(3.0);
+                let row = Rect::new(screen.x + t.margin, y, screen.w - 2 * t.margin, t.target);
+                let switch_w = t.mm(22.0);
+                let mut right = row.right();
+                if has_warmth {
+                    let half = Rect::new(right - switch_w, row.y, switch_w / 2, row.h);
+                    zen.places.push((Hit::Side(false), half));
+                    zen.places.push((Hit::Side(true), Rect { x: half.right(), ..half }));
+                    right = half.x - t.mm(3.0);
+                }
+                if self.auto_button.is_some() && !side {
+                    let r = Rect::new(right - t.mm(15.0), row.y + t.mm(1.2), t.mm(15.0), row.h - t.mm(2.4));
+                    self.auto_rect = Some(r);
+                    self.auto_hit = r.at_least(t.target, t.target);
+                    right = r.x - t.mm(3.0);
+                }
+                zen.level = Rect { w: right - row.x, ..row };
+                self.switch_hits[usize::from(side)] = zen.level;
+                y += t.target + t.mm(1.0);
+                let ends = Rect { y, w: t.target, ..row };
+                zen.places.push((Hit::Less, ends));
+                zen.places.push((Hit::More, Rect { x: row.right() - t.target, ..ends }));
+                let x = ends.right() + t.mm(3.0);
+                let h = t.mm(6.0);
+                slider.place(Rect::new(x, ends.center().y - h / 2, row.right() - t.target - t.mm(3.0) - x, h), t);
+                y += t.target;
+            }
+        } else if zen.tab == LAUNCHER {
+            y = area.y + t.mm(4.0);
+            let all = zen.buttons();
+            let (rects, h) = buttons(t, Rect { y, ..area }, all.len());
+            zen.items = all.into_iter().map(|(_, label, event)| item(label, Act::Do(event))).collect();
+            zen.places.extend(rects.into_iter().enumerate().map(|(i, r)| (Hit::Row(i), r)));
+            y += h;
+        } else {
+            zen.items = zen.list(self.dark, self.book.as_ref());
+            zen.page = zen.page.min(zen.pages() - 1);
+            y = area.y;
+            let row_h = t.mm(ROW_MM);
+            // Every page is as tall as a full one, so the arrows stay put.
+            let shown = if zen.pages() > 1 { ROWS } else { zen.items.len() };
+            for i in 0..zen.items.len().saturating_sub(zen.page * ROWS).min(ROWS) {
+                let r = Rect::new(area.x, y + i as i32 * row_h, area.w, row_h);
+                zen.places.push((Hit::Row(zen.page * ROWS + i), r));
+            }
+            y += shown as i32 * row_h;
+        }
+        let foot = Rect { y, h: t.mm(FOOT_MM), ..screen };
+        if zen.tab > LAUNCHER && zen.pages() > 1 {
+            let next = Rect { x: area.right() - t.target, w: t.target, ..foot };
+            zen.places.push((Hit::Next, next));
+            zen.places.push((Hit::Previous, Rect { x: next.x - t.mm(24.0) - t.target, ..next }));
+        }
+        let w = t.mm(16.0);
+        let handle = Rect::new(screen.center().x - w / 2, foot.y, w, foot.h);
+        zen.places.push((Hit::Handle, handle));
+        self.layout.handle = handle;
+        self.layout.panel = Rect { h: (foot.bottom() - screen.y).min(screen.h), ..screen };
+    }
+
+    /// A touch on the tabs or a list. None leaves it to the rest of
+    /// `on_gesture`: Controls' buttons and sliders, swipes that close, and
+    /// touches below the drawer.
+    pub(super) fn zen_gesture(&mut self, g: &Gesture) -> Option<Option<DrawerEvent>> {
+        let zen = self.zen.as_mut()?;
+        if let Gesture::Down(p) = *g {
+            zen.pressed = zen.places.iter().find(|(_, r)| r.contains(p)).map(|(hit, _)| *hit);
+            return zen.pressed.is_some().then_some(None);
+        }
+        if let Gesture::Swipe { dir, .. } = *g
+            && zen.tab > LAUNCHER
+            && !self.outside
+            && matches!(dir, Direction::Left | Direction::Right)
+        {
+            let next = if dir == Direction::Left { zen.page + 1 } else { zen.page.saturating_sub(1) };
+            (zen.page, zen.pressed) = (next.min(zen.pages() - 1), None);
+            self.replace = true;
+            return Some(None);
+        }
+        let hit = zen.pressed?;
+        if !g.ends_touch() {
+            return Some(None);
+        }
+        zen.pressed = None;
+        if !matches!(g, Gesture::Tap(_)) {
+            // A swipe up from a row still closes.
+            return None;
+        }
+        self.outside = false;
+        self.replace = true;
+        let event = match hit {
+            Hit::Tab(HOME) => Some(DrawerEvent::Zen(Go::Home)),
+            Hit::Tab(i) => {
+                self.show_tab(i);
+                None
+            }
+            Hit::Handle => Some(DrawerEvent::Close),
+            Hit::Previous => {
+                zen.page = zen.page.saturating_sub(1);
+                None
+            }
+            Hit::Next => {
+                zen.page = (zen.page + 1).min(zen.pages() - 1);
+                None
+            }
+            Hit::Side(warm) => {
+                zen.warm = warm;
+                None
+            }
+            Hit::Less | Hit::More => {
+                let warm = zen.warm && self.warmth.is_some();
+                let (slider, max) = if warm {
+                    (&mut self.warmth, self.range.warmth)
+                } else {
+                    (&mut self.light, self.range.brightness)
+                };
+                let slider = slider.as_mut()?;
+                let step = if hit == Hit::More { 1.0 } else { -1.0 };
+                slider.value = (slider.value + step).clamp(0.0, f32::from(max));
+                let on = (slider.value > 0.0).then_some(slider.value as u8);
+                let kept = if warm { &mut self.warmth_on } else { &mut self.light_on };
+                *kept = on.or(*kept);
+                Some(DrawerEvent::Light(self.light_levels()))
+            }
+            Hit::Row(i) => match zen.items.get(i)?.act {
+                Act::Do(event) => Some(event),
+                Act::Open(sub) => {
+                    (zen.sub, zen.page) = (Some(sub), 0);
+                    None
+                }
+                Act::Back => {
+                    zen.sub = None;
+                    None
+                }
+                Act::Tab(i) => {
+                    self.show_tab(i);
+                    None
+                }
+            },
+        };
+        Some(event)
+    }
+    fn show_tab(&mut self, i: usize) {
+        self.rotation_open = false;
+        if let Some(zen) = &mut self.zen {
+            (zen.tab, zen.sub, zen.page) = (i, None, 0);
+        }
+    }
+    /// Places the drawer again after a touch that changed what it shows.
+    pub(crate) fn settle(&mut self, t: &Theme) {
+        if self.zen.is_some() && std::mem::take(&mut self.replace) {
+            self.zen_place(t);
+        }
+    }
+
+    pub(super) fn zen_draw(&self, cx: &mut DrawCx) {
+        let Some(zen) = &self.zen else { return };
+        let t = cx.theme;
+        let panel = self.layout.panel;
+        let (line, round) = (t.hairline as f32, t.mm(1.0));
+        let extra = 4 * round;
+        let shape = Rect::new(panel.x, panel.y - extra, panel.w, panel.h + extra);
+        cx.canvas.fill_rounded_rect(shape, round as f32, PAPER);
+        cx.canvas.stroke_rounded_rect(shape, round as f32, line, INK);
+        // The open tab is the gap between two boxes that hang from the top.
+        let tab_h = t.mm(TAB_MM);
+        let place = |hit: Hit| zen.places.iter().find(|(h, _)| *h == hit).map(|(_, r)| *r);
+        let open = place(Hit::Tab(zen.tab)).unwrap_or_default();
+        let top = panel.y - extra;
+        if zen.tab > 0 {
+            let left = Rect::new(panel.x - extra, top, open.x - panel.x + extra, tab_h + extra);
+            cx.canvas.stroke_rounded_rect(left, round as f32, line, INK);
+        }
+        let right = Rect::new(open.right(), top, panel.right() - open.right() + extra, tab_h + extra);
+        cx.canvas.stroke_rounded_rect(right, round as f32, line, INK);
+        for (i, icon) in TABS.into_iter().enumerate() {
+            let Some(r) = place(Hit::Tab(i)) else { continue };
+            if zen.pressed == Some(Hit::Tab(i)) {
+                cx.canvas.fill_rounded_rect(r.inset(t.mm(0.8)), t.radius, FILL);
+                cx.hint(r, RefreshMode::Fast);
+            }
+            let size = t.mm(if matches!(i, CONTROLS | LAUNCHER | 7) { 6.2 } else { 5.6 });
+            cx.icon(icon, r, size, INK);
+        }
+        match zen.tab {
+            CONTROLS if self.rotation_open => self.draw_rotation(cx),
+            CONTROLS => self.zen_controls(cx, zen, &place),
+            LAUNCHER => {
+                for (i, (icon, label, _)) in zen.buttons().into_iter().enumerate() {
+                    if let Some(r) = place(Hit::Row(i)) {
+                        draw_button(cx, r, icon, &label, false, zen.pressed == Some(Hit::Row(i)), false);
+                    }
+                }
+            }
+            _ => {
+                for (i, row) in zen.items.iter().enumerate() {
+                    let Some(r) = place(Hit::Row(i)) else { continue };
+                    if zen.pressed == Some(Hit::Row(i)) {
+                        cx.fill(r.inset_xy(0, t.mm(0.4)), FILL);
+                        cx.hint(r, RefreshMode::Fast);
+                    }
+                    if let Some(on) = row.check {
+                        let size = t.mm(3.3);
+                        let b = Rect::new(panel.x + t.mm(1.9), r.center().y - size / 2, size, size);
+                        cx.canvas.stroke_rounded_rect(b, 0.0, line, INK2);
+                        if on {
+                            cx.icon(Icon::Check, b, size, INK);
+                        }
+                    }
+                    let text = Rect { x: panel.x + t.mm(6.85), w: panel.w - t.mm(13.0), ..r };
+                    cx.line(&row.label, zen.text, text, HAlign::Left);
+                    if row.more {
+                        let x = text.x + (cx.text.width(&row.label, zen.text).ceil() as i32).min(text.w) + t.mm(1.4);
+                        let (w, h, y) = (t.mm(1.3) as f32, t.mm(0.85) as f32, r.center().y as f32);
+                        let x = x as f32;
+                        cx.canvas.fill_polygon(&[(x, y - h), (x + w, y), (x, y + h)], INK);
+                    }
+                    if row.ends {
+                        cx.hline(r.bottom() - t.hairline, r.x, r.right(), t.hairline, INK3);
+                    }
+                }
+            }
+        }
+        if let (Some(a), Some(b)) = (place(Hit::Previous), place(Hit::Next)) {
+            let ink = |on: bool| if on { INK } else { INK3 };
+            cx.icon(Icon::ChevronLeft, a, t.icon, ink(zen.page > 0));
+            cx.icon(Icon::ChevronRight, b, t.icon, ink(zen.page + 1 < zen.pages()));
+            let text = Rect { x: a.right(), w: b.x - a.right(), ..a };
+            cx.line(&format!("Page {} of {}", zen.page + 1, zen.pages()), t.body, text, HAlign::Center);
+        }
+        cx.icon(Icon::ZenChevronUp, self.layout.handle, t.mm(9.5), INK);
+    }
+
+    fn zen_controls(&self, cx: &mut DrawCx, zen: &ZenMenu, place: &dyn Fn(Hit) -> Option<Rect>) {
+        let t = cx.theme;
+        let s = self.layout.status;
+        let right = cx.battery_indicator_right(s.right(), s.y, s.h).unwrap_or(s.right());
+        if self.net.wifi == Some(true) {
+            cx.icon(Icon::ZenWifi, Rect::new(right - t.mm(6.0), s.y, t.mm(5.0), s.h), t.mm(4.4), INK);
+        }
+        cx.line(&crate::zen::clock_text(&zen.store), t.body, s, HAlign::Left);
+        for (i, (tile, press)) in self.tiles.iter().enumerate() {
+            let Some(&r) = self.layout.tiles.get(i) else { continue };
+            let (state, _, title, _) = self.tile_view(*tile, cx.l10n);
+            let icon = match tile {
+                Tile::Wifi => Icon::ZenWifi,
+                Tile::Exit => Icon::ZenExit,
+                Tile::Sleep => Icon::ZenSleep,
+                Tile::Restart => Icon::ZenRestart,
+                Tile::Plugins => Icon::Plug,
+                _ => tile.icon(),
+            };
+            let pending = state == TileState::Pending;
+            draw_button(cx, r, icon, &title, state == TileState::On, press.is_down() && !pending, pending);
+        }
+        let warm = zen.warm && self.warmth.is_some();
+        let Some(slider) = (if warm { &self.warmth } else { &self.light }) else { return };
+        let label = format!("{}: {}", if warm { "Warmth" } else { "Brightness" }, slider.value.round() as i32);
+        cx.line(&label, t.body, zen.level, HAlign::Left);
+        if let (Some(r), Some((on, press))) = (self.auto_rect, &self.auto_button) {
+            self.draw_auto_button(cx, r, *on, press.is_down());
+        }
+        if let (Some(sun), Some(heat)) = (place(Hit::Side(false)), place(Hit::Side(true))) {
+            let both = Rect { w: sun.w + heat.w, ..sun }.inset_xy(0, t.mm(0.8));
+            cx.canvas.stroke_rounded_rect(both, t.radius, t.border as f32, INK);
+            for (r, icon, on) in [(sun, Icon::ZenSun, !warm), (heat, Icon::ZenWarmth, warm)] {
+                let r = Rect { y: both.y, h: both.h, ..r };
+                if on {
+                    cx.canvas.fill_rounded_rect(r, t.radius, INK_FILL);
+                }
+                cx.icon(icon, r, t.mm(4.2), if on { PAPER } else { INK });
+            }
+        }
+        for (hit, icon) in [(Hit::Less, Icon::ZoomOut), (Hit::More, Icon::ZoomIn)] {
+            if let Some(r) = place(hit) {
+                if zen.pressed == Some(hit) {
+                    cx.canvas.fill_circle(r.center().x as f32, r.center().y as f32, r.h as f32 / 2.0, FILL);
+                    cx.hint(r, RefreshMode::Fast);
+                }
+                cx.icon(icon, r, t.icon, INK);
+            }
+        }
+        slider.draw(cx);
+    }
+}

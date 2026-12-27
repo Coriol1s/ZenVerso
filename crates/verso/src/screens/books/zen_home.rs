@@ -3,15 +3,17 @@
 //! Search. The featured book and the strip reuse Continue reading's card and
 //! Recent books' grid; the other widgets are drawn here. The statistics, the
 //! quote and the random book are read on a thread each time Home comes up.
-use super::home::{HOME_RECENT_LABELS_MM, continue_cover_rect};
+use super::home::HOME_RECENT_LABELS_MM;
 use super::*;
 use crate::screens::zen::{Job, highlights, launcher, online, plugins, setup};
 use crate::stats::aggregate::{Goal, History, Measure, Span};
-use crate::zen::{Config, Placed, Tab, Widget};
+use crate::screens::top_drawer::Go;
+use crate::ui::theme::INK3;
+use crate::zen::{Config, Placed, Stat, Tab, Widget};
 use std::time::{Duration, Instant};
 
-const BAR_MM: f32 = 13.0;
-const GAP_MM: f32 = 3.2;
+const BAR_MM: f32 = 15.6;
+const GAP_MM: f32 = 3.0;
 /// The strip's heading over its covers.
 const STRIP_HEAD_MM: f32 = 6.5;
 
@@ -20,18 +22,19 @@ struct Facts {
     today_mins: u64,
     today_pages: u64,
     week_mins: u64,
+    week_pages: u64,
     streak: u32,
     /// Today's progress and target, in the goal's measure.
     goal: Option<(u64, u64, Measure)>,
-    quote: Option<highlights::Highlight>,
+    quote: Option<Quote>,
     random: Option<Book>,
 }
 impl Facts {
-    fn read(store: &Store) -> Self {
+    fn read(store: &Store, config: &Config) -> Self {
         let history = History::load(&store.root(), crate::stats::Day::today());
         let goal = Goal::from_settings(&store.settings());
         let today = history.totals_on(history.today());
-        let quotes = highlights::all(store);
+        let week = history.summary(history.period(Span::Week)).totals;
         let started = store.book_state_ids().unwrap_or_default();
         let unread: Vec<Book> = store
             .library()
@@ -44,10 +47,11 @@ impl Facts {
         Self {
             today_mins: today.secs / 60,
             today_pages: today.pages,
-            week_mins: history.summary(history.period(Span::Week)).totals.secs / 60,
+            week_mins: week.secs / 60,
+            week_pages: week.pages,
             streak: history.streaks(goal).current,
             goal: (goal.target > 0).then(|| (goal.measure.amount(&today), goal.target, goal.measure)),
-            quote: quotes.get(pick(quotes.len())).cloned(),
+            quote: quote(store, config, crate::update::unix_now() / 86_400),
             random: unread.get(pick(unread.len())).cloned(),
         }
     }
@@ -98,40 +102,62 @@ fn next_minute() -> Instant {
     Instant::now() + Duration::from_millis(60_050 - now.as_millis() as u64 % 60_000)
 }
 
+fn sans(t: &Theme, mm: f32, weight: Weight) -> TextStyle {
+    TextStyle::new((mm * t.dpi / 25.4).round(), weight, Family::Sans)
+}
+/// ZenOS's rounded cover: the corners cleared, and an outline round it.
+fn round_corners(cx: &mut DrawCx, r: Rect) {
+    let radius = cx.theme.mm(1.3);
+    // Wide strokes just outside the rounded edge cover the square corners.
+    let out = radius / 2 + 1;
+    cx.canvas.stroke_rounded_rect(r.inset(-out), (radius + out) as f32, out as f32, PAPER);
+    cx.canvas.stroke_rounded_rect(r, radius as f32, cx.theme.hairline as f32, INK);
+}
+
 /// The bar's height, kept clear by Home, Library and Search.
 pub(super) fn bar_height(t: &Theme) -> i32 {
     if cfg!(test) { 0 } else { t.mm(BAR_MM) }
 }
 
-/// The hour and minute here, and the date in words.
-fn clock(unix: u64, twenty_four: bool) -> (String, String) {
-    let local = unix as i64 + i64::from(crate::clock::utc_offset(unix).unwrap_or(0));
-    let (day, secs) = (local.div_euclid(86_400), local.rem_euclid(86_400));
-    let (hour, minute) = (secs / 3600, secs % 3600 / 60);
-    let time = if twenty_four {
-        format!("{hour:02}:{minute:02}")
-    } else {
-        format!("{}:{minute:02} {}", (hour + 11) % 12 + 1, if hour < 12 { "AM" } else { "PM" })
-    };
-    const DAYS: [&str; 7] = ["Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday"];
-    const MONTHS: [&str; 12] = [
-        "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
-        "December",
-    ];
-    let (_, month, date) = crate::clock::civil_from_days(day);
-    let month = MONTHS[(month as usize).clamp(1, 12) - 1];
-    (time, format!("{}, {date} {month}", DAYS[day.rem_euclid(7) as usize]))
+fn mins(n: u64) -> String {
+    if n < 60 { format!("{n}m") } else { format!("{}h {}m", n / 60, n % 60) }
 }
 
-fn mins(n: u64) -> String {
-    if n < 60 { format!("{n} min") } else { format!("{}h {:02}m", n / 60, n % 60) }
+/// A line for Home, and who said it (or the book it was highlighted in).
+#[derive(Clone, Debug)]
+struct Quote {
+    text: String,
+    from: String,
+    book: Option<Book>,
+}
+/// Today's quote from the chosen sources; the same one all day, as in ZenOS.
+fn quote(store: &Store, config: &Config, day: u64) -> Option<Quote> {
+    let line = |text: &str, from: &str| Quote { text: text.trim().into(), from: from.trim().into(), book: None };
+    let mut all = Vec::new();
+    if config.quote_own {
+        all.extend(crate::zen::import::own_quotes(store).iter().map(|(text, from)| line(text, from)));
+    }
+    if config.quote_highlights {
+        all.extend(highlights::all(store).into_iter().map(|h| Quote {
+            text: h.text.split_whitespace().collect::<Vec<_>>().join(" "),
+            from: h.book.as_ref().map(|b| b.metadata.title.clone()).unwrap_or_default(),
+            book: h.book,
+        }));
+    }
+    if config.quote_bundled || all.is_empty() {
+        let bundled = include_str!("../../../../../assets/quotes.tsv");
+        all.extend(bundled.lines().filter_map(|l| l.split_once('\t')).map(|(text, from)| line(text, from)));
+    }
+    let at = (day.wrapping_mul(2_654_435_761) >> 7) as usize % all.len().max(1);
+    (at < all.len()).then(|| all.swap_remove(at))
 }
 
 impl Books {
     /// Home as a stack of the chosen widgets. Those with nothing to show are
     /// left out; if the rest don't fit, the last ones go.
     pub(super) fn refresh_zen_home(&mut self, t: &Theme) {
-        let width = self.screen.w - 2 * t.margin;
+        let margin = t.mm(2.8);
+        let width = self.screen.w - 2 * margin;
         self.folders.clear();
         self.shared_names.clear();
         self.tiles.clear();
@@ -149,11 +175,11 @@ impl Books {
         self.grid = Grid::new(0, 1, 1);
 
         let bottom = self.screen.bottom() - bar_height(t) - t.mm(2.0);
-        let top = t.top_bar + t.mm(1.0);
-        let mut area = Rect::new(t.margin, top, width, bottom - top);
+        let top = t.mm(5.7);
+        let mut area = Rect::new(margin, top, width, bottom - top);
         if self.crash_notice.is_some() {
             let h = t.mm(8.2);
-            self.home_view.notice_rect = Rect::new(t.margin, bottom - h, width, h);
+            self.home_view.notice_rect = Rect::new(margin, bottom - h, width, h);
             area.h -= h + t.mm(2.0);
         }
         self.home_view.prompt = area;
@@ -180,12 +206,17 @@ impl Books {
         while stack.len() > 1 && total(&stack) > area.h {
             stack.pop();
         }
-        // Room left over goes to the pictures, up to a third more each.
+        // Room left over goes to the quote, or else to the pictures, up to a
+        // third more each.
         let spare = (area.h - total(&stack)).max(0);
-        let pictures = |w: Widget| matches!(w, Widget::Featured | Widget::Strip | Widget::Random);
-        let sharing = stack.iter().filter(|(w, _)| pictures(*w)).count().max(1) as i32;
-        for (_, h) in stack.iter_mut().filter(|(w, _)| pictures(*w)) {
-            *h += (spare / sharing).min(*h / 3);
+        if let Some((_, h)) = stack.iter_mut().find(|(w, _)| *w == Widget::Quote) {
+            *h += spare;
+        } else {
+            let pictures = |w: Widget| matches!(w, Widget::Featured | Widget::Strip | Widget::Random);
+            let sharing = stack.iter().filter(|(w, _)| pictures(*w)).count().max(1) as i32;
+            for (_, h) in stack.iter_mut().filter(|(w, _)| pictures(*w)) {
+                *h += (spare / sharing).min(*h / 3);
+            }
         }
         let mut y = area.y;
         zen.widgets.clear();
@@ -196,7 +227,7 @@ impl Books {
             match widget {
                 Widget::Featured => {
                     self.home_view.continue_rect = r;
-                    self.home_view.continue_cover = continue_cover_rect(r);
+                    self.home_view.continue_cover = Rect { w: r.h * 2 / 3, ..r };
                 }
                 Widget::Strip => {
                     let head = t.mm(STRIP_HEAD_MM);
@@ -215,7 +246,8 @@ impl Books {
         if zen.stale && zen.job.is_none() {
             zen.stale = false;
             let store = self.store.clone();
-            zen.job = Some(Job::start(&self.worker.waker(), move || Facts::read(&store)));
+            let config = zen.config.clone();
+            zen.job = Some(Job::start(&self.worker.waker(), move || Facts::read(&store, &config)));
         }
         self.prioritize();
     }
@@ -226,11 +258,12 @@ impl Books {
         let Some(zen) = &mut self.zen else { return };
         zen.bar = Rect::new(self.screen.x, self.screen.bottom() - h, self.screen.w, h);
         let n = zen.config.tabs.len().max(1) as i32;
-        let (bar, m) = (zen.bar, t.mm(1.5));
-        let w = bar.w - 2 * m;
-        zen.tabs = (0..n)
+        let bar = zen.bar;
+        // Even gaps between the tabs and to both edges, as in ZenOS.
+        let w = bar.w / (n + 1);
+        zen.tabs = (1..=n)
             .zip(&zen.config.tabs)
-            .map(|(i, tab)| (*tab, Rect::new(bar.x + m + w * i / n, bar.y, w * (i + 1) / n - w * i / n, bar.h)))
+            .map(|(i, tab)| (*tab, Rect::new(bar.x + bar.w * i / (n + 1) - w / 2, bar.y, w, bar.h)))
             .collect();
     }
 
@@ -256,27 +289,86 @@ impl Books {
         let t = cx.theme;
         let current = self.current_tab();
         cx.fill(zen.bar, PAPER);
-        cx.hline(zen.bar.y, zen.bar.x + t.margin, zen.bar.right() - t.margin, t.hairline, LINE);
         for (tab, r) in &zen.tabs {
             let on = current == Some(*tab);
-            let label_h = if zen.config.tab_labels { t.mm(4.2) } else { 0 };
-            let icon = Rect { y: r.y + t.mm(1.0), h: r.h - label_h - t.mm(2.4), ..*r };
+            let label_h = if zen.config.tab_labels { t.mm(5.0) } else { 0 };
+            let icon = Rect { y: r.y + t.mm(1.2), h: t.mm(5.4), ..*r };
             if zen.down == Some(*tab) {
                 cx.canvas.stroke_rounded_rect(r.inset(t.mm(0.6)), t.radius, t.border as f32, INK);
                 cx.hint(*r, RefreshMode::Fast);
             }
-            cx.icon(tab.icon(), icon, t.icon, if on { INK } else { INK2 });
+            cx.icon(tab.icon(), icon, t.mm(5.2), INK);
+            let mut w = t.mm(6.0);
             if zen.config.tab_labels {
-                let style = if on { t.caption.weight(Weight::SemiBold) } else { t.caption.gray(INK2) };
-                let text = Rect::new(r.x + 2, icon.bottom(), r.w - 4, label_h);
-                let style = crate::ui::widgets::button::shrink_to(cx.text, tab.label(), style, text.w, 0.8);
+                let style = sans(t, 3.45, Weight::Regular);
+                let text = Rect::new(r.x + 2, icon.bottom() + t.mm(0.4), r.w - 4, label_h);
+                let style = crate::ui::widgets::button::shrink_to(cx.text, tab.label(), style, text.w, 0.7);
+                w = cx.text.width(tab.label(), style).ceil() as i32;
                 cx.line(tab.label(), style, text, HAlign::Center);
             }
             if on {
-                let w = (r.w / 3).max(t.icon);
-                cx.fill(Rect::new(r.center().x - w / 2, r.bottom() - t.mm(0.9), w, t.mm(0.5).max(2)), INK);
+                let y = icon.bottom() + label_h + t.mm(0.8);
+                cx.fill(Rect::new(r.center().x - w / 2, y, w, t.mm(0.4).max(2)), INK);
             }
         }
+    }
+
+    /// The featured book as ZenOS shows it: the cover, and beside it the
+    /// title, author and series, with the progress along the cover's foot.
+    pub(super) fn draw_featured(&mut self, cx: &mut DrawCx) {
+        let Some(entry) = self.home.resume() else { return };
+        let (book, status) = (entry.book.clone(), entry.status.clone());
+        let t = cx.theme;
+        let (r, cover) = (self.home_view.continue_rect, self.home_view.continue_cover);
+        cover_draw::draw_cover_fit(cx, &book, cover, Fit::Cover, &self.store, &mut self.thumbnails);
+        round_corners(cx, cover);
+        cx.hint(cover, RefreshMode::Ui);
+        if self.home_view.continue_press.is_down() {
+            cx.canvas.stroke_rounded_rect(cover, t.mm(1.3) as f32, 2.0 * t.border as f32, INK);
+            cx.hint(r, RefreshMode::Fast);
+        }
+        let x = cover.right() + t.mm(2.4);
+        let text = Rect::new(x, r.y, r.right() - x, r.h);
+        cx.hline(r.y, text.x, text.right(), t.hairline, LINE);
+        let foot = t.mm(5.0);
+        let title = sans(t, 4.8, Weight::SemiBold);
+        let line = title.line_height().ceil() as i32;
+        let (_, h) = cx.text.measure(&book.metadata.title, title, Some(text.w as f32));
+        let lines = (h / title.line_height()).round().clamp(1.0, 3.0) as i32;
+        let mut y = r.y + t.mm(0.6);
+        let area = Rect { y, h: lines * line, ..text };
+        cx.text.draw_lines(cx.canvas, &book.metadata.title, title, area, HAlign::Left, lines as usize);
+        y = area.bottom() + t.mm(0.5);
+        let mut under = |cx: &mut DrawCx, words: &str, mm: f32| {
+            let h = t.mm(mm * 1.35);
+            if !words.is_empty() && y + h <= r.bottom() - foot {
+                cx.line(words, sans(t, mm, Weight::Regular), Rect { y, h, ..text }, HAlign::Left);
+                y += h + t.mm(0.4);
+            }
+        };
+        under(cx, &book.metadata.authors, 4.5);
+        if !book.metadata.series.is_empty() {
+            let number = crate::library::series_number(&book.metadata.series_index);
+            let number = if number.is_empty() { String::new() } else { format!(" #{number}") };
+            under(cx, &format!("{}{number}", book.metadata.series), 3.35);
+        }
+        let row = Rect { y: r.bottom() - foot, h: foot, ..text };
+        let style = sans(t, 3.25, Weight::Regular);
+        let percent = format!("{}%", (status.progress + 50) / 100);
+        // "12 / 813", or the total alone.
+        let digits = |i: &str| i.rsplit(|c: char| !c.is_ascii_digit()).find(|n| !n.is_empty()).map(str::to_owned);
+        let pages = status.reading_info.as_ref().and_then(|i| digits(&i.page_total));
+        let pages = pages.map(|n| format!("{n} pages")).unwrap_or_default();
+        cx.line(&percent, style, row, HAlign::Left);
+        cx.line(&pages, style, row, HAlign::Right);
+        let gap = t.mm(1.2);
+        let from = row.x + cx.text.width(&percent, style).ceil() as i32 + gap;
+        let to = row.right() - if pages.is_empty() { 0 } else { cx.text.width(&pages, style).ceil() as i32 + gap };
+        let h = t.mm(1.1);
+        let bar = Rect::new(from, row.center().y - h / 2, (to - from).max(h), h);
+        cx.canvas.fill_rounded_rect(bar, h as f32 / 2.0, 0xcc);
+        let w = (i64::from(bar.w) * i64::from(status.progress.min(10_000)) / 10_000) as i32;
+        cx.canvas.fill_rounded_rect(Rect { w: w.max(h), ..bar }, h as f32 / 2.0, INK2);
     }
 
     pub(super) fn draw_widgets(&mut self, cx: &mut DrawCx) {
@@ -291,29 +383,44 @@ impl Books {
             }
             match widget {
                 Widget::Clock => {
-                    let (time, date) = clock(zen.minute * 60, zen.config.clock_24h);
-                    let style = TextStyle::new((r.h as f32 * 0.72).round(), Weight::SemiBold, Family::Serif);
-                    let w = cx.text.width(&time, style).ceil() as i32 + 2;
-                    cx.line(&time, style, Rect { w, ..r }, HAlign::Left);
-                    let x = r.x + w + t.mm(4.0);
-                    cx.line(&date, t.body.gray(INK2), Rect::new(x, r.y, r.right() - x, r.h), HAlign::Right);
+                    let (time, date) = crate::zen::clock(zen.minute * 60, zen.config.clock_24h);
+                    let scale = r.h as f32 / t.mm(19.0) as f32;
+                    let big = sans(t, 11.8 * scale, Weight::SemiBold);
+                    let h = big.line_height().ceil() as i32;
+                    let up = t.mm(1.3 * scale);
+                    cx.line(&time, big, Rect { y: r.y - up, h, ..r }, HAlign::Center);
+                    let low = t.mm(6.0 * scale);
+                    let date_at = Rect { y: r.bottom() - low, h: low, ..r };
+                    cx.line(&date, sans(t, 4.55 * scale, Weight::Regular).gray(0x33), date_at, HAlign::Center);
                 }
                 Widget::Stats => {
-                    let values = [
-                        (mins(facts.today_mins), "today"),
-                        (facts.today_pages.to_string(), "pages today"),
-                        (facts.streak.to_string(), "day streak"),
-                        (mins(facts.week_mins), "this week"),
-                    ];
-                    let w = r.w / values.len() as i32;
-                    for (i, (value, label)) in values.iter().enumerate() {
+                    let shown = &zen.config.stats;
+                    let w = r.w / shown.len().max(1) as i32;
+                    for (i, stat) in shown.iter().enumerate() {
+                        let (value, label) = match stat {
+                            Stat::TodayPages => (facts.today_pages.to_string(), "Pages today"),
+                            Stat::TodayDuration => (mins(facts.today_mins), "Read today"),
+                            Stat::Streak => (facts.streak.to_string(), "Day streak"),
+                            Stat::WeekPages => (facts.week_pages.to_string(), "Pages this week"),
+                            Stat::WeekDuration => (mins(facts.week_mins), "Time this week"),
+                        };
                         let c = Rect::new(r.x + w * i as i32, r.y, w, r.h);
                         if i > 0 {
-                            cx.fill(Rect::new(c.x, c.y + r.h / 5, t.hairline, r.h * 3 / 5), LINE);
+                            cx.fill(Rect::new(c.x, c.y, t.hairline, r.h - t.mm(0.4)), INK3);
                         }
-                        let (upper, lower) = c.split_top(c.h * 3 / 5);
-                        cx.line(value, t.heading, upper, HAlign::Center);
-                        cx.line(label, t.caption.gray(INK2), lower, HAlign::Center);
+                        let (upper, lower) = c.split_top(c.h * 58 / 100);
+                        let style = sans(t, 5.95, Weight::SemiBold);
+                        let flame = if *stat == Stat::Streak { t.mm(4.3) } else { 0 };
+                        let gap = if flame > 0 { t.mm(1.2) } else { 0 };
+                        let wide = cx.text.width(&value, style).ceil() as i32;
+                        let x = upper.x + (upper.w - flame - gap - wide) / 2;
+                        if flame > 0 {
+                            cx.icon(Icon::ZenFlame, Rect { x, w: flame, ..upper }, t.mm(5.4), INK);
+                        }
+                        cx.line(&value, style, Rect { x: x + flame + gap, w: wide + 2, ..upper }, HAlign::Left);
+                        let style = sans(t, 3.8, Weight::Regular);
+                        let style = crate::ui::widgets::button::shrink_to(cx.text, label, style, w - t.mm(1.0), 0.6);
+                        cx.line(label, style, lower, HAlign::Center);
                     }
                 }
                 Widget::Goal => {
@@ -333,16 +440,26 @@ impl Books {
                 }
                 Widget::Quote => {
                     let Some(quote) = &facts.quote else { continue };
-                    cx.fill(Rect { w: t.mm(0.5).max(2), ..r }, INK2);
-                    let r = Rect::new(r.x + t.mm(3.0), r.y, r.w - t.mm(3.0), r.h);
-                    let from_h = t.mm(4.0);
-                    let text: String = quote.text.split_whitespace().collect::<Vec<_>>().join(" ");
-                    let style = TextStyle { ..t.dictionary_body };
-                    let body = Rect { h: r.h - from_h, ..r };
-                    let lines = (body.h as f32 / style.line_height()).floor().max(1.0) as usize;
-                    cx.text.draw_lines(cx.canvas, &text, style, body, HAlign::Left, lines);
-                    let from = quote.book.as_ref().map_or("", |b| b.metadata.title.as_str());
-                    cx.line(from, t.caption.gray(INK2), Rect { y: r.bottom() - from_h, h: from_h, ..r }, HAlign::Left);
+                    let words = format!("\"{}\"", quote.text);
+                    let r = r.inset_xy(t.mm(3.0), 0);
+                    let from = if quote.from.is_empty() { String::new() } else { format!("— {}", quote.from) };
+                    let from_h = if from.is_empty() { 0 } else { t.mm(4.6) };
+                    let room = r.h - from_h;
+                    // The largest size that shows all of it.
+                    let mut mm = (zen.config.quote_size * 25.4 / 72.0).max(2.6);
+                    let (style, h) = loop {
+                        let style = sans(t, mm, Weight::Regular);
+                        let h = cx.text.measure(&words, style, Some(r.w as f32)).1.ceil() as i32;
+                        if h <= room || mm <= 2.6 {
+                            break (style, h.min(room));
+                        }
+                        mm -= 0.2;
+                    };
+                    let y = r.y + (r.h - h - from_h) / 2;
+                    let lines = (h as f32 / style.line_height()).round().max(1.0) as usize;
+                    cx.text.draw_lines(cx.canvas, &words, style, Rect { y, h, ..r }, HAlign::Center, lines);
+                    let small = sans(t, (mm * 0.88).min(3.6), Weight::Regular);
+                    cx.line(&from, small, Rect { y: y + h, h: from_h, ..r }, HAlign::Center);
                 }
                 Widget::Random => random = facts.random.clone().map(|b| (b, r)),
                 Widget::Featured | Widget::Strip => {}
@@ -363,6 +480,29 @@ impl Books {
         }
     }
 
+    /// What the pull-down menu asks of Home and Library.
+    pub(super) fn zen_go(&mut self, go: Go, cx: &mut EventCx) -> Action {
+        match go {
+            Go::Home => return self.open_tab(Tab::Home, cx),
+            Go::View(tab) => return self.open_tab(tab, cx),
+            Go::Search => return self.open_tab(Tab::Search, cx),
+            Go::LastBook => {
+                if let Some(id) = self.home.resume().map(|e| e.book.id.clone()) {
+                    self.open(id, cx);
+                } else {
+                    cx.toast("No book opened yet", None);
+                }
+            }
+            Go::Rescan => {
+                self.manual_rescan = Some(self.library.rescan());
+                (self.scanning, self.working) = (true, true);
+                cx.toast("Looking for books on the whole Kindle…", None);
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
     /// Touches on the bar and Home's own widgets; None leaves the touch to
     /// the rest of `normal_gesture`.
     pub(super) fn zen_gesture(&mut self, g: &Gesture, cx: &mut EventCx) -> Option<Action> {
@@ -381,7 +521,9 @@ impl Books {
                 cx.redraw();
                 return Some(Action::None);
             }
-            return None;
+            // Home has no title bar: its buttons are in the menu.
+            let bar = home && self.search.is_none() && p.y < cx.theme.top_bar;
+            return bar.then_some(Action::None);
         }
         if zen.down.is_none() && zen.pressed.is_none() {
             return None;
@@ -468,7 +610,7 @@ impl Books {
     pub(super) fn open_external(&mut self, book: &Book, cx: &mut EventCx) -> Action {
         let open = crate::zen::host::OpenBook { path: book.path.clone(), id: book.id.clone(), place: String::new() };
         let request =
-            crate::zen::host::Request { title: book.metadata.title.clone(), book: Some(open), plugin: None };
+            crate::zen::host::Request { title: book.metadata.title.clone(), book: Some(open), ..Default::default() };
         self.flush_navigation();
         let panel = crate::screens::zen::panel::Panel::new(
             cx.theme,
@@ -556,6 +698,6 @@ mod zen_tests {
 
     #[test]
     fn durations_read_naturally() {
-        assert_eq!((mins(5).as_str(), mins(65).as_str()), ("5 min", "1h 05m"));
+        assert_eq!((mins(5).as_str(), mins(65).as_str()), ("5m", "1h 5m"));
     }
 }

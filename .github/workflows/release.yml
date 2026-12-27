@@ -1,167 +1,51 @@
 name: Release
 
+# Every push to master whose version (Cargo.toml) has no release yet builds
+# that version and publishes it. Kindles offer it under Main menu > Update.
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [master]
+    paths: [Cargo.toml]
   workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Existing tag to build (e.g. v0.1.0-beta.2)'
-        required: true
-        type: string
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  group: release
   cancel-in-progress: false
 
-permissions:
-  contents: read
-
-env:
-  TAG: ${{ inputs.tag || github.ref_name }}
-
 jobs:
-  prepare:
-    name: Verify release
+  release:
+    name: Build and publish
     runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.verify.outputs.version }}
-      commit: ${{ steps.verify.outputs.commit }}
-      platforms: ${{ steps.verify.outputs.platforms }}
-      released: ${{ steps.verify.outputs.released }}
+    timeout-minutes: 120
+    permissions:
+      contents: write
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Check if already published
-        id: check
-        run: |
-          if [ "$(gh release view "$TAG" -R "${{ github.repository }}" --json isDraft -q .isDraft 2>/dev/null || true)" = "false" ]; then
-            echo "Release $TAG is already published; skipping."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Checkout
-        if: steps.check.outputs.skip != 'true'
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-          fetch-depth: 1
-
-      - name: Verify tag matches Cargo.toml and release notes exist
-        id: verify
-        env:
-          RELEASE_KOBO: ${{ vars.RELEASE_KOBO }}
-        if: steps.check.outputs.skip != 'true'
+      - uses: actions/checkout@v7
+      - name: Read the version
+        id: version
         run: |
           VERSION="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)"
-          [ -n "$VERSION" ] || { echo "Could not read workspace version from Cargo.toml" >&2; exit 1; }
+          test -s "dist/release-notes/$VERSION.txt" || { echo "Write dist/release-notes/$VERSION.txt first" >&2; exit 1; }
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          if [ "$TAG" != "v$VERSION" ]; then
-            echo "Tag $TAG does not match Cargo.toml version $VERSION" >&2
-            exit 1
-          fi
-          NOTES="dist/release-notes/$VERSION.txt"
-          if [ ! -s "$NOTES" ]; then
-            echo "Missing or empty release notes: $NOTES" >&2
-            exit 1
-          fi
-
-          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "released=$(date -u +%F)" >> "$GITHUB_OUTPUT"
-          if [ "$RELEASE_KOBO" = true ]; then
-            echo 'platforms=["kindle","kobo"]' >> "$GITHUB_OUTPUT"
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "v$VERSION is already published."
           else
-            echo 'platforms=["kindle"]' >> "$GITHUB_OUTPUT"
+            echo "build=true" >> "$GITHUB_OUTPUT"
           fi
-
-  package:
-    name: Package ${{ matrix.platform }}
-    needs: prepare
-    if: needs.prepare.outputs.version != ''
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        platform: ${{ fromJSON(needs.prepare.outputs.platforms) }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.prepare.outputs.commit }}
-      # Master CI warms the caches. Tags and manual rebuilds only read them.
       - uses: ./.github/actions/setup-kindle
+        if: steps.version.outputs.build == 'true'
         with:
-          platform: ${{ matrix.platform }}
-          save-caches: 'false'
-
-      - name: Build and package with the shipping profile
+          platform: kindle
+      - name: Build and package
+        if: steps.version.outputs.build == 'true'
+        run: scripts/package.sh
+      - name: Publish
+        if: steps.version.outputs.build == 'true'
         env:
-          VERSO_RELEASED: ${{ needs.prepare.outputs.released }}
-          PLATFORM: ${{ matrix.platform }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          if [ "$PLATFORM" = kobo ]; then
-            scripts/package.sh --kobo
-          else
-            scripts/package.sh
-          fi
-      - uses: actions/upload-artifact@v7
-        with:
-          name: package-${{ matrix.platform }}
-          path: target/package/${{ needs.prepare.outputs.version }}/
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 7
-
-  release:
-    name: Draft GitHub Release
-    needs: [prepare, package]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.prepare.outputs.commit }}
-      - uses: actions/download-artifact@v8
-        with:
-          name: package-kindle
-          path: target/package/${{ needs.prepare.outputs.version }}
-      # The Kobo package already lives under kobo/ inside its artifact.
-      - uses: actions/download-artifact@v8
-        if: contains(fromJSON(needs.prepare.outputs.platforms), 'kobo')
-        with:
-          name: package-kobo
-          path: target/package/${{ needs.prepare.outputs.version }}
-      - name: Check both package manifests before combining assets
-        if: contains(fromJSON(needs.prepare.outputs.platforms), 'kobo')
-        working-directory: target/package/${{ needs.prepare.outputs.version }}
-        run: test -s latest.json && test -s kobo/latest.json
-
-      - name: Create or update draft GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          PACKAGE="target/package/$VERSION"
-          OUT=release-out
-          scripts/release-assets.sh flat "$PACKAGE" "$OUT"
-          # The GitHub page also has the optional <VERSION>.github.md (thanks
-          # to reporters), a Kobo line and the install guide; the notes file
-          # itself is shown on the device and fit-checked, so it stays as
-          # written.
-          NOTES="$RUNNER_TEMP/release-body.md"
-          scripts/release-assets.sh body "dist/release-notes/$VERSION.txt" "$PACKAGE" > "$NOTES"
-          if STATE="$(gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null)"; then
-            if [ "$STATE" != "true" ]; then
-              echo "Release $TAG is already published; refusing to overwrite." >&2
-              exit 1
-            fi
-            gh release upload "$TAG" "$OUT"/* --clobber
-            gh release edit "$TAG" --title "Verso $VERSION" --notes-file "$NOTES"
-          else
-            gh release create "$TAG" "$OUT"/* \
-              --draft \
-              --title "Verso $VERSION" \
-              --notes-file "$NOTES"
-          fi
+          gh release create "v$VERSION" "target/package/$VERSION"/* \
+            --target "$GITHUB_SHA" --latest \
+            --title "ZenVerso $VERSION" --notes-file "dist/release-notes/$VERSION.txt"

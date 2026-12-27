@@ -1,220 +1,209 @@
-# Verso
+# ZenVerso
 
-A fast, modern e-reader for Kindle and Kobo, written in Rust. It reads EPUB,
-FB2, PDF, CBZ/CBT comics, Markdown and plain text.
-
-**Website:** [verso-reader.app](https://verso-reader.app)
-
-Verso is an alternative to [KOReader](https://koreader.rocks/) for people who
-want good typography, fast page turns and simple controls instead of endless
-settings. On a Kindle it launches straight from your library like a book (no
-KUAL required), pausing Amazon's UI while you read and restoring it cleanly on
-exit. On a Kobo it starts from NickelMenu or KFMon, and Kobo's own interface comes
-back when you exit.
+**One reading app for jailbroken Kindles.** It has [ZenOS](https://github.com/xZenLabs/zen-os)'s
+Home, tabs and pull-down menu, opens books in [Verso](https://github.com/ShaderCompilation/Verso)'s
+fast reader, and runs your [KOReader](https://github.com/koreader/koreader) plugins, all
+without switching apps. The app is written in Rust; KOReader is only started when you open
+a plugin or one of its lists.
 
 <table>
   <tr>
-    <td><img src="docs/images/home.png" alt="Verso Home screen with the current book and recent books" /></td>
-    <td><img src="docs/images/library.png" alt="Verso library with folder and book covers" /></td>
-    <td><img src="docs/images/highlights.png" alt="Verso reader page with yellow highlights" /></td>
+    <td><img src="docs/images/zen-home.png" alt="Home: clock, current book, reading stats and a quote" /></td>
+    <td><img src="docs/images/zen-controls.png" alt="Pull-down menu, Controls tab" /></td>
+    <td><img src="docs/images/zen-tools.png" alt="Pull-down menu, Tools tab with plugins" /></td>
   </tr>
-  <tr>
-    <td align="center">Home &amp; continue reading</td>
-    <td align="center">Folders &amp; covers</td>
-    <td align="center">Highlights in color</td>
-  </tr>
-  <tr>
-    <td><img src="docs/images/reader.png" alt="Verso reader page with a progress bar" /></td>
-    <td><img src="docs/images/dictionary.png" alt="Verso offline dictionary lookup" /></td>
-    <td><img src="docs/images/wikipedia.png" alt="Verso Wikipedia article on the lookup card" /></td>
-  </tr>
-  <tr>
-    <td align="center">EPUB typography &amp; footer</td>
-    <td align="center">Offline StarDict lookup</td>
-    <td align="center">Wikipedia &amp; Translate</td>
-  </tr>
+  <tr><td align="center">Home</td><td align="center">Controls</td><td align="center">Tools: your plugins</td></tr>
 </table>
 
-## What Verso is — and isn't
+**Contents:** [Install](#install) · [First start](#first-start-bring-your-setup-over) ·
+[Where everything is](#where-everything-is) · [Key features](#key-features) ·
+[Plugins](#plugins) · [Updating](#updating) · [Formats](#book-formats) ·
+[Backup and removal](#backup-restore-and-removal) · [Limits](#limits) · [Building](#for-developers)
 
-**Verso focuses on reading books well:**
+> [!NOTE]
+> ZenVerso is new. It has been tested in a simulator set to the Paperwhite 5 (11th
+> generation), not yet on every Kindle. It installs beside your other apps and never
+> changes them, so KOReader, ZenOS and Verso stay there to fall back on.
 
-- **Formats:** DRM-free EPUB (2 and 3), FB2 (also zipped), PDF (with automatic
-  margin crop and Page · Width · Columns views), CBZ/CBT comics, Markdown and
-  plain text.
-- **Fast, clean reading:** crengine EPUB layout with bundled Literata, the
-  Kindle's built-in fonts, your own fonts (`/mnt/us/fonts` on a Kindle,
-  `fonts` on a Kobo drive), live typography previews,
-  customisable top and bottom bars, footnotes, full-text book search,
-  highlights, notes, bookmarks and Markdown export.
-- **Your library, your way:** Home screen with continue reading and recent books, a
-  folder browser that uses your existing directory hierarchy, folder cover
-  previews, search with an on-screen keyboard, finished-book tracking and
-  one-way KOReader progress and highlight import.
-- **Offline dictionaries:** StarDict lookup with sets, language routing,
-  built-in English and Russian word forms, and optional Hunspell dictionaries
-  for other languages. Reuses KOReader's dictionary folder automatically.
-- **Wikipedia and Translate:** tabs on the same lookup card, over your Wi-Fi,
-  only when you ask.
-- **Built-in Wi-Fi transfer:** a local web app on `http://verso.local` to add
-  books, upload dictionaries, export highlights and manage files from a phone
-  or computer, with a 4-digit pairing code and QR code.
-- **E-ink native and light:** no animations by default (an optional page-turn
-  animation on newer Kindles), targeted dirty-rect refreshes,
-  low memory (~25–45 MB resident) and crash-safe launcher recovery.
+## Install
 
-**What Verso intentionally leaves out:**
+**You need:** a jailbroken Kindle with **KUAL** or a launcher that shows scripts in the
+library. For plugins you also need **KOReader** in the `koreader` folder.
 
-- **Not a general system shell.** No plugin ecosystem, terminal, RSS reader or
-  cloud sync service. If you want every format and every tweak, KOReader is
-  excellent and lives peacefully next to Verso on the same device.
+Download **[zenverso.zip](https://github.com/Coriol1s/ZenVerso/releases/latest/download/zenverso.zip)**
+(always the newest version), then choose one way.
 
-## Supported devices
+### With files (USB)
 
-**Kindle:** Verso requires a **jailbroken Kindle**. On firmware **5.16.3 and
-later** launch it with the **Universal Hotfix** (directly from the library, no
-KUAL needed),
-**KPM** (recommended on 5.19.4+) or **KUAL**. Older models need their last
-firmware with the **Universal Hotfix** or **KUAL**: **5.16.2.1.1** on the
-Paperwhite 3, Basic 2, Oasis 1 and Oasis 2, **5.13.6** on the Voyage, and
-**5.12.2.2** on the Paperwhite 2 and Basic (2014). The up-to-date
-supported-devices list is at [verso-reader.app/install#devices](https://verso-reader.app/install#devices).
+1. Close KOReader or Verso, so that the Kindle shows its own home screen.
+2. Connect the Kindle to a computer. It appears as a drive.
+3. Unpack `zenverso.zip` into the **top** of that drive, beside the `documents` folder. Let
+   it merge folders.
+4. Eject the Kindle and unplug it.
+5. Tap **ZenVerso** in your Kindle library (or KUAL → ZenVerso → Start ZenVerso).
 
-| Status | Models |
-| --- | --- |
-| **Tested** | Kindle Paperwhite 6 (12th gen, 2024), Kindle Colorsoft (2024), Kindle Scribe (2022), Kindle Scribe 2 (2024), Kindle Voyage (2014) |
-| **Reported working (beta)** | Paperwhite 2 (2013), Paperwhite 3 (2015), Paperwhite 4 (2018), Paperwhite 5 (2021), Paperwhite 7 (2026), Basic 5 (2024), Oasis 2 (2017), Oasis 3 (2019) |
-| **Untested (device profiles included)** | Colorsoft 2 (2026), Basic 3 (2019), Basic 4 (2022), Scribe 3 and Scribe Colorsoft (2025), Basic 2 (2016), Oasis (2016), Basic (2014) |
-| **Not supported** | Kindle Touch (2011), Paperwhite (2012) and older |
+### Over SSH
 
-**Reported working** models passed beta testers' everyday checks but aren't
-fully verified yet. On any model not marked Tested, Verso shows a one-time
-notice at launch. If you try it on another Kindle, **Settings → Help → Create
-problem report** (or **KUAL → Verso → Create problem report**) writes a
-redacted hardware and log report to `verso/reports/` that helps mark your
-model tested.
-
-**Kobo:** no jailbreak is needed. Verso runs on a Kobo from 2018 or later, on
-firmware **4.x**, **5.x** or the **6.0 beta**. Install
-[NickelMenu](https://pgaskin.net/NickelMenu/) (recommended) or
-[KFMon](https://github.com/NiLuJe/kfmon) first, to start it from. Kobo support
-is still experimental: owners have reported the **Libra Colour** and
-**Clara BW** working, and the other models have no report from a real device
-yet.
-
-| Status | Models |
-| --- | --- |
-| **Reported working** | Kobo Libra Colour, Kobo Clara BW |
-| **Untested (device profiles included)** | Clara HD, Clara 2E, Clara Colour, Forma, Libra H2O, Libra 2, Nia, Elipsa 2E; Tolino Shine 5, Shine Color, Vision Color |
-| **Not supported** | Kobo models from before 2018, the original Elipsa and the Sage |
-
-## Install and update
-
-**On a jailbroken Kindle:**
-
-1. Download `verso-<version>.zip` from [verso-reader.app/install](https://verso-reader.app/install)
-   or [GitHub Releases](https://github.com/ShaderCompilation/Verso/releases).
-2. Connect the Kindle by USB and unpack the zip into the root of its storage so
-   it adds `verso/`, `extensions/verso/` and `documents/Verso.sh`.
-3. Safely eject the Kindle and tap **Verso** in your Kindle library.
-
-**On a Kobo:**
-
-1. Download `verso-<version>-kobo.zip` from
-   [verso-reader.app/install](https://verso-reader.app/install) or
-   [GitHub Releases](https://github.com/ShaderCompilation/Verso/releases).
-2. Connect the Kobo by USB and unzip the file into the top folder of the Kobo
-   drive, so `.adds/verso/` sits next to `.kobo/`.
-3. Eject the Kobo, then tap **NickelMenu → Verso**, or open **Verso.png** in
-   the library (KFMon).
-
-**Optional Kindle alternatives:**
-
-- **KPM** (helpful on firmware 5.19.4+ if `.sh` items don't show up in the
-  library, or if you prefer a package manager): the search bar drops commands
-  containing `.` or `:`, so add the repository from kTerm. On Wi-Fi, type
-  `;kpm install kterm` and then `;kpm launch kterm` in the search bar. In
-  kTerm, run `/var/local/kmc/bin/kpm add-repo https://updates.verso-reader.app/kpm.json`
-  and then `/var/local/kmc/bin/kpm install verso` (the same over SSH). Launch
-  with `;kpm launch verso`. Without Wi-Fi, copy the release's `.kpkg` to the
-  top folder of the Kindle drive over USB (next to `documents/`, with its name
-  unchanged) and install it from kTerm or SSH, for example
-  `/var/local/kmc/bin/kpm install file:///mnt/us/verso-0.6.8.kpkg`.
-- **KUAL:** if you already use KUAL, you can also start Verso from
-  **KUAL → Verso → Start Verso** (included in the same zip).
-
-Once installed, Verso checks for signed updates over HTTPS (every 6 hours when Wi-Fi is
-connected, or manually from **Settings → Updates & downloads → Check for
-updates**). Updates verify minisign signatures and SHA-256 hashes, switch files
-atomically through the launcher and roll back automatically if a new version
-fails to start. You can also revert manually from **Settings → Updates &
-downloads → Go back**. Optional font packs and Russian word forms install from
-**Settings → Updates & downloads → Downloads**.
-
-To uninstall on a Kindle, delete `verso/`, `extensions/verso/`,
-`documents/Verso.sh` and `documents/Verso.sh.sdr` (or run `;kpm uninstall
-verso`); on a Kobo, delete `.adds/verso/`, `.adds/nm/verso`,
-`.adds/kfmon/config/verso.ini` and `Verso.png`. Verso never modifies system
-files or books.
-
-## Build from source
-
-Verso includes a desktop simulator (`cargo sim`) so you can run and test most
-changes without a device, and cross-compiles for ARM Kindles and Kobos via Zig:
+With the Kindle on Wi-Fi and KOReader's SSH server running, run this on your computer, in
+the folder with the zip. Replace `KINDLE_IP` with the address KOReader shows. It is one line:
 
 ```sh
-git submodule update --init --depth 1
-git -C third_party/FBInk submodule update --init --depth 1 font8x8 i2c-tools
-git -C third_party/mupdf submodule update --init --depth 1 thirdparty/jbig2dec thirdparty/openjpeg
-
-cargo sim           # build and run the desktop simulator
-cargo test          # run the test suite
-cargo kindle-build  # static release build for Kindles (needs zig + cargo-zigbuild)
-cargo kobo-build    # static release build for Kobos (same tools)
+scp -O -P 2222 zenverso.zip root@KINDLE_IP:/mnt/us/ && ssh -p 2222 root@KINDLE_IP "cd /mnt/us && unzip -oq zenverso.zip && rm zenverso.zip"
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the full toolchain setup, simulator
-device presets and verification rules.
+Then exit KOReader and tap **ZenVerso** in the library. Only one of these apps can hold the
+screen at a time.
 
-## Documentation
+## First start: bring your setup over
 
-- [User guide](docs/user-guide.md) — installation, reading, library,
-  dictionaries, Wi-Fi transfer, KOReader import, updates and problem reports.
-  Also online at [verso-reader.app/guide](https://verso-reader.app/guide).
-- [Architecture](docs/architecture.md) — crates, layers, threads, rendering,
-  file formats and cross-module invariants.
-- [Kindle notes](docs/kindle-notes.md) — hardware, FBInk, evdev input,
-  launcher coexistence, `powerd`/`lipc`, battery/USB and networking facts.
-- [Contributing](CONTRIBUTING.md) — setup, commands, checks and commit style.
-- [Translating](TRANSLATING.md) — adding or updating an interface language.
+The first time it starts, ZenVerso looks for ZenOS, Verso and KOReader and offers
+**Import my current setup**. Tap it once; the app restarts looking like your ZenOS.
 
-## Status
+| From | What comes over |
+| --- | --- |
+| **ZenOS** | Tabs, Home widgets and their order, stats, quotes, Controls buttons, 12/24-hour clock |
+| **Verso** | Settings, reading positions, highlights, statistics, catalogues |
+| **KOReader** | Every plugin with its settings, **logins and saved files**; favourites, collections, statistics |
 
-Verso is in public beta, after a closed beta on the Kindles above. It is used
-daily on a Kindle Paperwhite 6 (2024); other models move to Tested as reports
-come in. Known limitations are listed in the
-[user guide](docs/user-guide.md#12-known-limitations), and the
-[roadmap](https://verso-reader.app/roadmap) shows what's planned. File issues
-with a redacted problem report (`verso/reports/`, or `.adds/verso/reports/` on
-a Kobo) when something misbehaves on your device.
+- Plugins you already have need no reinstalling: ZenVerso runs them from KOReader's folder.
+- Everything is **copied**. Your ZenOS, Verso and KOReader are not changed.
+- To run it again later: pull down the menu → **ring tab** → *Import, backup and restore*.
+- For positions and highlights made in KOReader, tap *Import KOReader progress and
+  highlights* on the same page.
 
-## Community
+## Where everything is
 
-Join the community on [r/VersoReader](https://www.reddit.com/r/VersoReader/) or
-the [Verso Discord](https://discord.gg/muh4xTJc).
+**Swipe down from the top edge** to open the menu, on Home, in the Library or in a book.
+Swipe up or tap the arrow to close it.
 
-## Support Verso
+| Tab | What is there |
+| --- | --- |
+| **1. Controls** (switches) | Wi-Fi, Exit, Sleep, Restart; brightness, and warmth on the thermometer side |
+| **2. Launcher** (dots) | Get books, Highlights, Stats, Wi-Fi transfer, pinned plugins |
+| **3. Files** (cabinet) | Library view (folders, all books, authors, series, genres), rescan, library folders, covers, send books over Wi-Fi, browse files |
+| **4. Settings** (gear) | Frontlight, Night mode, Network, Screen, Taps and gestures, Navigation, Document, Language, Device |
+| **5. Tools** (crossed tools) | **Your plugins**, and *Browse and install plugins* |
+| **6. Search** (magnifier) | Search in this book, file search, find books online, dictionary, vocabulary builder, Wikipedia, calibre search, OPDS catalogs |
+| **7. Main menu** (three lines) | History, Open last document, Favorites, Collections, Bookmark browser, **Update**, Help, Exit |
+| **8. ZenVerso settings** (ring) | Home and tab layout, library, reader, interface and general settings, **Import, backup and restore**, KOReader, About |
+| **9. Home** (house) | Back to Home from anywhere, closing the open book |
 
-Verso is free and open source. If you enjoy it, you can support its
-development through
-[GitHub Sponsors](https://github.com/sponsors/ShaderCompilation) (you'll need a free
-GitHub account). Bug reports and [translations](TRANSLATING.md) help just as
-much.
+**While reading:** tap the middle of the page for the reader's own menu (text size, contents,
+bookmarks, search). Hold a word to look it up, or drag to highlight.
 
-## License
+**Changing Home:** ring tab → *Home*. Tap a widget to change its size, use the arrows to move
+it, and tap its circle to turn it off. The bottom tabs are further down the same page.
 
-Verso is licensed under the **GNU Affero General Public License v3.0 or later**
-(`AGPL-3.0-or-later`). See [LICENSE](LICENSE).
+**Changing the Controls buttons:** ring tab → *Interface* → *Top Drawer*.
 
-Third-party libraries, fonts, icons and word-form datasets keep their own
-licenses; see [NOTICE.md](NOTICE.md).
+## Key features
+
+- **Finds books by itself.** The whole Kindle is searched; there are no folders to choose.
+- **Books always open in Verso's reader,** also from Favorites, Collections and KOReader's
+  file list.
+- **Home widgets you can resize:** clock, current book, reading stats, goal, book strip,
+  quote, random unread book.
+- **Shelves** by author, series and genre, and a view of book **spines** (Library → sort
+  button).
+- **All highlights in one place:** main menu → *Bookmark browser*.
+- **Find books online:** Project Gutenberg, the Internet Archive's free books and your own
+  OPDS catalogues.
+- **One-tap backup** of settings, positions, highlights and plugin data.
+- **Updates on the Kindle,** with an automatic way back if a new version does not start.
+
+## Plugins
+
+- **Open:** menu → **Tools** → tap the plugin. With a book open, the plugin works on that
+  book, and the reader follows if the plugin moves the page.
+- **Install:** Tools → *Browse and install plugins* → *Browse*. The list is every GitHub
+  project tagged `koreader-plugin`.
+- **Pin to the launcher, update or remove:** hold a plugin in that screen. Only plugins
+  installed from ZenVerso can be removed there.
+- **Logins** are copied from KOReader when you import. A login changed in one app afterwards
+  is not carried to the other; import again to copy it over.
+
+Plugins run in KOReader's own engine, shown inside ZenVerso. Those that only change
+KOReader's own screens (its Home, its status bar) have no effect on ZenVerso's.
+
+## Updating
+
+**On the Kindle:** menu → main menu (three lines) → **Update** → *Check for updates* →
+download and install. It also checks by itself once a day when Wi-Fi is on; you can turn
+that off on the same page.
+
+- Only the changed parts are downloaded, from this repository's
+  [releases](https://github.com/Coriol1s/ZenVerso/releases), and each file is checked against
+  its SHA-256 before anything is replaced.
+- If a new version does not start, the previous one comes back by itself. *Go back* on the
+  Update page does the same by hand.
+- Releases are not separately signed: they are trusted because they come from this
+  repository over HTTPS. Protect the GitHub account with two-factor sign-in.
+
+**By hand:** install `zenverso.zip` again over the old one. Settings are kept.
+
+**To publish an update** (repository owner): change `version` in `Cargo.toml`, write
+`dist/release-notes/<version>.txt`, and push to `master`. GitHub Actions builds the version
+and publishes it; Kindles then offer it.
+
+## Book formats
+
+| Opens in | Formats |
+| --- | --- |
+| Verso's reader | EPUB, FB2, PDF, CBZ, CBT, TXT, Markdown, MOBI, AZW, PRC, DOCX, DOC, RTF, ODT, CHM, HTML, FB3 |
+| KOReader, inside ZenVerso | CBR, CB7, DJVU, XPS |
+| Not supported | AZW3, KFX, and any copy-protected (DRM) book |
+
+## Backup, restore and removal
+
+- **Back up:** ring tab → *Import, backup and restore* → *Back up everything now*. The file
+  goes to `zenverso-backups` on the Kindle. **It contains your plugin logins,** so do not
+  share it.
+- **Restore:** tap the backup in the same list.
+- **Remove ZenVerso:** delete `zenverso`, `extensions/zenverso`, `documents/ZenVerso.sh` and
+  `documents/ZenVerso.sh.sdr`. Nothing else was installed.
+
+| On the Kindle | What it is |
+| --- | --- |
+| `zenverso/` | The app |
+| `zenverso/data/` | Settings, positions, highlights |
+| `zenverso/data/koreader/` | Plugins' settings and logins, and plugins installed here |
+| `zenverso-backups/` | Backups |
+| `Books/` | Books downloaded from *Find books online* |
+
+## Limits
+
+- Only one app can use the screen: exit KOReader or Verso before starting ZenVerso.
+- KOReader keeps its own highlights. Highlights made in ZenVerso are not in KOReader's
+  files, so its *Export highlights* plugin does not see them; ZenVerso's reader has its own
+  export.
+- Books that KOReader opened as Word or MOBI files start at ZenVerso's own saved place.
+
+**Something wrong?** Main menu → *Help* → *Save a problem report* writes a file you can
+attach to an [issue](https://github.com/Coriol1s/ZenVerso/issues).
+
+## For developers
+
+```sh
+git submodule update --init --depth=1
+cargo run -p verso -- --device pw5      # simulator
+scripts/package.sh                      # Kindle release in target/package/<version>/
+```
+
+| Part | Where |
+| --- | --- |
+| Home, tab bar | `crates/verso/src/screens/books/zen_home.rs`, `zen/mod.rs` |
+| Pull-down menu | `screens/top_drawer/zen.rs` |
+| Plugins, and KOReader in a panel | `zen/plugins.rs`, `zen/host.rs`, `screens/zen/panel.rs`, `dist/kindle/host/host.lua` |
+| Import and backup | `zen/import.rs`, `zen/backup.rs` |
+| Highlights, Get books, layout | `screens/zen/` |
+| Updates | `crates/verso-update`, `crates/verso/src/update`, `.github/workflows/release.yml` |
+
+Verso's [architecture notes](docs/architecture.md) and [user guide](docs/user-guide.md)
+describe the reader in detail.
+
+## Licence and credits
+
+[AGPL-3.0-or-later](LICENSE), as Verso. ZenOS's designs, icons and quote list are GPL-3.0;
+the Hyperreadable font is under the SIL Open Font License. ZenVerso is a personal fork, not
+made or supported by the Verso, ZenOS or KOReader projects; ideas also come from the
+Bookshelf and SimpleUI plugins. Third-party notices are in [NOTICE.md](NOTICE.md).

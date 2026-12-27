@@ -16,11 +16,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 /// Update files, relative to the storage root (`/mnt/us`).
-pub const UPDATE_DIR: &str = "verso/update";
+pub const UPDATE_DIR: &str = "zenverso/update";
 /// Archives while they download (and partial ones, kept for a retry).
-pub const DOWNLOAD_DIR: &str = "verso/update/download";
+pub const DOWNLOAD_DIR: &str = "zenverso/update/download";
 /// Unpacked components, one folder per component id, and [`STAGED_FILE`].
-pub const STAGED_DIR: &str = "verso/update/staged";
+pub const STAGED_DIR: &str = "zenverso/update/staged";
 /// Written last into [`STAGED_DIR`]: the staged update is complete.
 pub const STAGED_FILE: &str = "staged.json";
 /// Written into [`STAGED_DIR`] before [`STAGED_FILE`]: the new
@@ -32,7 +32,7 @@ pub const STAGED_INSTALLED: &str = "installed.json";
 pub const PLAN_FILE: &str = "plan.txt";
 /// Present while Verso keeps the Kindle awake for a download; the launcher
 /// turns the setting back off if Verso exits without doing so.
-pub const AWAKE_MARKER: &str = "verso/update/awake";
+pub const AWAKE_MARKER: &str = "zenverso/update/awake";
 
 /// A staged update, as `staged.json` records it. The launcher moves each
 /// component's files from `staged/<id>/<path>` to `<install>/<path>`,
@@ -448,10 +448,10 @@ mod tests {
     fn component(files: Vec<FileEntry>) -> Component {
         Component {
             id: "fonts".into(),
-            hash: component_hash("verso/fonts", &files),
+            hash: component_hash("zenverso/fonts", &files),
             required: true,
             min_app: None,
-            install: "verso/fonts".into(),
+            install: "zenverso/fonts".into(),
             name: String::new(),
             description: String::new(),
             archive: Archive { url: "fonts.tar.gz".into(), size: 0, sha256: sha256_hex(b"") },
@@ -609,10 +609,10 @@ mod tests {
         zip::ZipArchive::new(io::Cursor::new(w.finish().unwrap().into_inner())).unwrap()
     }
 
-    /// The `fonts()` files at `verso/fonts/…` under `prefix`.
+    /// The `fonts()` files at `zenverso/fonts/…` under `prefix`.
     fn font_entries(prefix: &str) -> ZipFiles {
         [("A.ttf", vec![7; 100_000]), ("bin/tool", b"#!/bin/sh\n".to_vec()), ("licences/OFL.txt", b"SIL".to_vec())]
-            .map(|(p, d)| (format!("{prefix}verso/fonts/{p}"), d))
+            .map(|(p, d)| (format!("{prefix}zenverso/fonts/{p}"), d))
             .into()
     }
 
@@ -625,9 +625,9 @@ mod tests {
         for prefix in ["", ".adds/"] {
             let mut entries = font_entries(prefix);
             // Other components, the launcher and a lookalike folder are not ours.
-            entries.push((format!("{prefix}verso/bin/verso"), b"app".to_vec()));
-            entries.push((format!("{prefix}verso/fonts2/A.ttf"), b"x".to_vec()));
-            entries.push(("extensions/verso/menu.json".into(), b"{}".to_vec()));
+            entries.push((format!("{prefix}zenverso/bin/verso"), b"app".to_vec()));
+            entries.push((format!("{prefix}zenverso/fonts2/A.ttf"), b"x".to_vec()));
+            entries.push(("extensions/zenverso/menu.json".into(), b"{}".to_vec()));
             let dir = tempfile::tempdir().unwrap();
             let dest = dir.path().join("fonts");
             unpack_zip(&mut zip_with(&entries), prefix, &fonts(), &dest, &mut never()).unwrap();
@@ -640,7 +640,7 @@ mod tests {
             let long = format!("{}/A.ttf", "d".repeat(240));
             let mut deep = fonts();
             deep.files = vec![entry(&long, b"x", MODE_FILE)];
-            let deep_entries: ZipFiles = [(format!("{prefix}verso/fonts/{long}"), b"x".to_vec())].into();
+            let deep_entries: ZipFiles = [(format!("{prefix}zenverso/fonts/{long}"), b"x".to_vec())].into();
             let deep_dest = dir.path().join("deep");
             unpack_zip(&mut zip_with(&deep_entries), prefix, &deep, &deep_dest, &mut never()).unwrap();
             // Without the prefix the files aren't there.
@@ -658,7 +658,7 @@ mod tests {
             e
         };
         let cases: Vec<(&str, ZipFiles, &str)> = vec![
-            ("missing", edit(&|e| drop(e.remove(1))), "\"verso/fonts/bin/tool\" is missing"),
+            ("missing", edit(&|e| drop(e.remove(1))), "\"zenverso/fonts/bin/tool\" is missing"),
             ("longer", edit(&|e| e[0].1.push(7)), "is 100001 bytes"),
             (
                 "shorter",
@@ -683,7 +683,7 @@ mod tests {
         // Real data twice the listing, with both size fields patched to the listing.
         let mut w = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
         let opts = zip::write::SimpleFileOptions::default().unix_permissions(0o644);
-        w.start_file("verso/fonts/A.ttf", opts).unwrap();
+        w.start_file("zenverso/fonts/A.ttf", opts).unwrap();
         w.write_all(&[7; 200_000]).unwrap();
         let mut bytes = w.finish().unwrap().into_inner();
         let (real, listed) = (200_000u32.to_le_bytes(), 100_000u32.to_le_bytes());
@@ -711,7 +711,7 @@ mod tests {
         // A symlink whose target text happens to match the listing.
         let link = component(vec![entry("A.ttf", b"/etc/passwd", MODE_FILE)]);
         let mut w = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
-        w.add_symlink("verso/fonts/A.ttf", "/etc/passwd", zip::write::SimpleFileOptions::default()).unwrap();
+        w.add_symlink("zenverso/fonts/A.ttf", "/etc/passwd", zip::write::SimpleFileOptions::default()).unwrap();
         let mut zip = zip::ZipArchive::new(io::Cursor::new(w.finish().unwrap().into_inner())).unwrap();
         damaged(
             unpack_zip(&mut zip, "", &link, &dir.path().join("link"), &mut never()),
@@ -722,7 +722,7 @@ mod tests {
         let mut escape = fonts();
         escape.install = "../x".into();
         let entries: ZipFiles =
-            font_entries("").into_iter().map(|(n, d)| (n.replace("verso/fonts", "../x"), d)).collect();
+            font_entries("").into_iter().map(|(n, d)| (n.replace("zenverso/fonts", "../x"), d)).collect();
         let r = unpack_zip(&mut zip_with(&entries), "", &escape, &dir.path().join("escape"), &mut never());
         damaged(r, "unsafe install", "unsafe path");
         // A destination that exists.
@@ -736,7 +736,7 @@ mod tests {
     fn zip_cancels_between_files() {
         // Empty files are never read, so only the check between files can stop this.
         let empties = component(vec![entry("a", b"", MODE_FILE), entry("b", b"", MODE_FILE)]);
-        let entries: ZipFiles = ["a", "b"].map(|p| (format!("verso/fonts/{p}"), Vec::new())).into();
+        let entries: ZipFiles = ["a", "b"].map(|p| (format!("zenverso/fonts/{p}"), Vec::new())).into();
         let dir = tempfile::tempdir().unwrap();
         let mut asked = 0;
         let mut cancel = || {
@@ -799,26 +799,26 @@ mod tests {
         let old = release(
             "0.2.0",
             vec![
-                comp("app", "verso", &["verso"]),
-                comp("fonts", "verso/fonts", &["A.ttf", "B.ttf", "OFL.txt"]),
-                comp("data", "verso/data", &["x.bin", "moved.bin"]),
+                comp("app", "zenverso", &["verso"]),
+                comp("fonts", "zenverso/fonts", &["A.ttf", "B.ttf", "OFL.txt"]),
+                comp("data", "zenverso/data", &["x.bin", "moved.bin"]),
             ],
         );
         let mut installed = Installed::from_manifest(&old, &["app", "fonts", "data"], true);
         installed.components.push(InstalledComponent {
             id: "gone".into(),
             hash: "h".into(),
-            install: "verso/gone".into(),
+            install: "zenverso/gone".into(),
             files: vec!["g".into()],
         });
         // fonts drops B.ttf and moves folder for OFL; data's moved.bin goes to app.
         let new = release(
             "0.3.0",
             vec![
-                comp("app", "verso", &["data/moved.bin", "verso"]),
-                comp("fonts", "verso/fonts2", &["A.ttf", "OFL.txt"]),
-                comp("data", "verso/data", &["x.bin"]),
-                comp("launcher", "verso", &["verso.sh"]),
+                comp("app", "zenverso", &["data/moved.bin", "verso"]),
+                comp("fonts", "zenverso/fonts2", &["A.ttf", "OFL.txt"]),
+                comp("data", "zenverso/data", &["x.bin"]),
+                comp("launcher", "zenverso", &["verso.sh"]),
                 comp("scriptlet", "documents", &["Verso.sh"]),
             ],
         );
@@ -833,13 +833,13 @@ mod tests {
             ["app", "fonts", "launcher", "scriptlet"]
         );
         // "gone" isn't in the release any more: its files go too.
-        assert_eq!(staged.remove, ["verso/fonts/A.ttf", "verso/fonts/B.ttf", "verso/fonts/OFL.txt", "verso/gone/g"]);
+        assert_eq!(staged.remove, ["zenverso/fonts/A.ttf", "zenverso/fonts/B.ttf", "zenverso/fonts/OFL.txt", "zenverso/gone/g"]);
         let after = &staged.installed;
         assert!(!after.dev);
         assert_eq!(after.version.to_string(), "0.3.0");
         let ids: Vec<&str> = after.components.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["app", "fonts", "data", "launcher", "scriptlet"]);
-        assert_eq!(after.component("fonts").unwrap().install, "verso/fonts2");
+        assert_eq!(after.component("fonts").unwrap().install, "zenverso/fonts2");
         assert_eq!(after.component("data").unwrap(), installed.component("data").unwrap(), "unchanged stays");
         // data's moved.bin is still listed by the old data record, and now
         // owned by app too: it isn't removed.
@@ -851,14 +851,14 @@ mod tests {
         assert_eq!(
             staged.plan_text(),
             "verso-plan\t1\nversion\t0.3.0\nfrom\t0.2.0\n\
-             remove\tverso/fonts/A.ttf\nremove\tverso/fonts/B.ttf\nremove\tverso/fonts/OFL.txt\nremove\tverso/gone/g\n\
-             install\tverso/update/staged/app/data/moved.bin\tverso/data/moved.bin\n\
-             install\tverso/update/staged/app/verso\tverso/verso\n\
-             install\tverso/update/staged/fonts/A.ttf\tverso/fonts2/A.ttf\n\
-             install\tverso/update/staged/fonts/OFL.txt\tverso/fonts2/OFL.txt\n\
-             replace\tverso/update/staged/launcher/verso.sh\tverso/verso.sh\n\
-             replace\tverso/update/staged/scriptlet/Verso.sh\tdocuments/Verso.sh\n\
-             install\tverso/update/staged/installed.json\tverso/installed.json\n"
+             remove\tzenverso/fonts/A.ttf\nremove\tzenverso/fonts/B.ttf\nremove\tzenverso/fonts/OFL.txt\nremove\tzenverso/gone/g\n\
+             install\tzenverso/update/staged/app/data/moved.bin\tzenverso/data/moved.bin\n\
+             install\tzenverso/update/staged/app/verso\tzenverso/verso\n\
+             install\tzenverso/update/staged/fonts/A.ttf\tzenverso/fonts2/A.ttf\n\
+             install\tzenverso/update/staged/fonts/OFL.txt\tzenverso/fonts2/OFL.txt\n\
+             replace\tzenverso/update/staged/launcher/verso.sh\tzenverso/verso.sh\n\
+             replace\tzenverso/update/staged/scriptlet/Verso.sh\tdocuments/Verso.sh\n\
+             install\tzenverso/update/staged/installed.json\tzenverso/installed.json\n"
         );
 
         // Nothing installed: everything staged, nothing removed.
@@ -873,9 +873,9 @@ mod tests {
         let old = release(
             "0.2.0",
             vec![
-                comp("app", "verso", &["verso"]),
-                comp("fonts", "verso/fonts", &["A.ttf", "OFL.txt"]),
-                comp("wordforms-ru", "verso/wordforms", &["ru.vwf"]),
+                comp("app", "zenverso", &["verso"]),
+                comp("fonts", "zenverso/fonts", &["A.ttf", "OFL.txt"]),
+                comp("wordforms-ru", "zenverso/wordforms", &["ru.vwf"]),
             ],
         );
         let mut installed = Installed::from_manifest(&old, &["app", "wordforms-ru"], false);
@@ -883,14 +883,14 @@ mod tests {
         installed.components.push(InstalledComponent {
             id: "old-pack".into(),
             hash: "h".into(),
-            install: "verso/old".into(),
+            install: "zenverso/old".into(),
             files: vec!["o".into()],
         });
         // A newer release that adds an optional font pack sharing a folder
         // and a licence file name with "fonts".
         let mut new = release(
             "0.2.1",
-            [old.components.clone(), vec![comp("fonts-serif", "verso/fonts/serif", &["OFL.txt", "S.ttf"])]].concat(),
+            [old.components.clone(), vec![comp("fonts-serif", "zenverso/fonts/serif", &["OFL.txt", "S.ttf"])]].concat(),
         );
         new.components[3].required = false;
         let add = Staged::install_module(&new, &new.components[3], &installed);
@@ -915,13 +915,13 @@ mod tests {
             ("0.2.0".into(), Some("0.2.0".into()))
         );
         assert!(removed.components.is_empty());
-        assert_eq!(removed.remove, ["verso/fonts/serif/OFL.txt", "verso/fonts/serif/S.ttf"]);
+        assert_eq!(removed.remove, ["zenverso/fonts/serif/OFL.txt", "zenverso/fonts/serif/S.ttf"]);
         assert_eq!(removed.installed, installed);
         assert_eq!(
             removed.plan_text(),
             "verso-plan\t1\nversion\t0.2.0\nfrom\t0.2.0\n\
-             remove\tverso/fonts/serif/OFL.txt\nremove\tverso/fonts/serif/S.ttf\n\
-             install\tverso/update/staged/installed.json\tverso/installed.json\n"
+             remove\tzenverso/fonts/serif/OFL.txt\nremove\tzenverso/fonts/serif/S.ttf\n\
+             install\tzenverso/update/staged/installed.json\tzenverso/installed.json\n"
         );
         assert_eq!(Staged::remove_module(&installed, "fonts-serif"), None, "not installed");
     }
@@ -933,7 +933,7 @@ mod tests {
     #[test]
     fn writes_staged_json_last_and_atomically() {
         let dir = tempfile::tempdir().unwrap();
-        let m = release("0.3.0", vec![comp("app", "verso", &["verso"])]);
+        let m = release("0.3.0", vec![comp("app", "zenverso", &["verso"])]);
         let staged = Staged::plan(&m, &ids_of(&m), None);
         staged.write(dir.path()).unwrap();
         let mut names: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();

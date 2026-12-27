@@ -1,16 +1,17 @@
 -- Runs KOReader inside ZenVerso: same process layout as `reader.lua`, but the
 -- screen is a shared memory file and touches arrive on an inherited socket.
--- Started by crates/verso/src/plugin_host.rs with KOReader's folder as the
+-- Started by crates/verso/src/zen/host.rs with KOReader's folder as the
 -- working directory; KOReader's own files are never changed (KO_HOME points
 -- its settings at ZenVerso's folder).
 --
 -- To the app:   "U x y w h mode" repaint, "R" ready, "G xpointer" / "N page"
---               the book's place, "X" finished.
+--               the book's place, "B path" a book picked in a list, "X"
+--               finished.
 -- From the app: "D x y", "M x y", "E x y" touch down/move/end, "Q" quit.
 local env = os.getenv
 local W, H, DPI = tonumber(env("ZEN_W")), tonumber(env("ZEN_H")), tonumber(env("ZEN_DPI"))
 local COLOR, SOCK = env("ZEN_COLOR") == "1", tonumber(env("ZEN_FD"))
-local PLUGIN, PLACE = env("ZEN_PLUGIN"), env("ZEN_PLACE")
+local PLUGIN, PLACE, MENU = env("ZEN_PLUGIN"), env("ZEN_PLACE"), env("ZEN_MENU")
 local bit = require("bit")
 
 package.path = "common/?.lua;frontend/?.lua;" .. package.path
@@ -19,6 +20,16 @@ package.cpath = "common/?.so;" .. package.cpath
 local function send(msg)
     local ffi = require("ffi")
     ffi.C.send(SOCK, msg, #msg, 0x4000) -- MSG_NOSIGNAL
+end
+
+-- The way KOReader's own Exit goes: an open book saves and reports its place
+-- before the loop ends.
+local function leave()
+    for _, name in ipairs{ "apps/reader/readerui", "apps/filemanager/filemanager" } do
+        local app = package.loaded[name]
+        if app and app.instance then pcall(app.instance.onClose, app.instance) end
+    end
+    require("ui/uimanager"):quit(0)
 end
 
 package.preload["ffi/framebuffer_zen"] = function()
@@ -87,14 +98,7 @@ package.preload["ffi/input_zen"] = function()
         local n = tonumber(C.recv(SOCK, buf, 512, 0))
         local kind, x, y = (n > 0 and ffi.string(buf, n) or "Q"):match("^(%u) ?(%d*) ?(%d*)")
         if kind == "Q" then
-            -- The way KOReader's own Exit goes: the book saves and reports its
-            -- place before the loop ends.
-            local UIManager = require("ui/uimanager")
-            for _, name in ipairs{ "apps/reader/readerui", "apps/filemanager/filemanager" } do
-                local app = package.loaded[name]
-                if app and app.instance then pcall(app.instance.onClose, app.instance) end
-            end
-            UIManager:quit(0)
+            leave()
             return false, C.ETIME
         end
         return true, events(kind, tonumber(x), tonumber(y))
@@ -119,6 +123,14 @@ package.preload["device"] = function()
         self.screen = require("ffi/framebuffer_zen"):new{ device = self, debug = logger.dbg }
         self.input = require("device/input"):new{ device = self, input = require("ffi/input_zen") }
         Generic.init(self)
+        if self:isKindle() then
+            self.powerd.getCapacityHW = function()
+                local pipe = io.popen("lipc-get-prop com.lab126.powerd battLevel 2>/dev/null")
+                local level = pipe and tonumber(pipe:read("*l") or "")
+                if pipe then pipe:close() end
+                return level or 0
+            end
+        end
     end
     function Dev:setDateTime() return false end
     -- The app keeps Wi-Fi up while this panel is open.
@@ -129,9 +141,40 @@ package.preload["device"] = function()
     return Dev
 end
 
+local function showMenu(items)
+    local UIManager = require("ui/uimanager")
+    items.icon = "appbar.tools"
+    local Screen = require("device").screen
+    local box = require("ui/widget/container/centercontainer"):new{ ignore = "height", dimen = Screen:getSize() }
+    local menu = require("ui/widget/touchmenu"):new{
+        width = Screen:getWidth(), last_index = 1, tab_item_table = { items }, show_parent = box,
+    }
+    menu.close_callback = function() UIManager:close(box) end
+    box[1] = menu
+    UIManager:show(box)
+end
+
+-- One entry of KOReader's own menu, opened as a tap on it would.
+local function menuEntry(ui)
+    local items = {}
+    for _, widget in ipairs(ui.menu and ui.menu.registered_widgets or {}) do
+        pcall(widget.addToMainMenu, widget, items)
+    end
+    local entry = items[MENU]
+    if not entry then return false end
+    local sub = entry.sub_item_table or (entry.sub_item_table_func and entry.sub_item_table_func())
+    if sub then
+        showMenu(sub)
+    elseif entry.callback then
+        entry.callback()
+    else
+        return false
+    end
+    return true
+end
+
 -- A plugin's own menu, opened straight away.
 local function pluginMenu(ui)
-    local UIManager = require("ui/uimanager")
     local plugin = ui[PLUGIN]
     if not (plugin and plugin.addToMainMenu) then return false end
     local entries, items = {}, { icon = "appbar.tools" }
@@ -145,14 +188,7 @@ local function pluginMenu(ui)
         items = { icon = "appbar.tools" }
         for _, entry in ipairs(sub) do items[#items + 1] = entry end
     end
-    local Screen = require("device").screen
-    local box = require("ui/widget/container/centercontainer"):new{ ignore = "height", dimen = Screen:getSize() }
-    local menu = require("ui/widget/touchmenu"):new{
-        width = Screen:getWidth(), last_index = 1, tab_item_table = { items }, show_parent = box,
-    }
-    menu.close_callback = function() UIManager:close(box) end
-    box[1] = menu
-    UIManager:show(box)
+    showMenu(items)
     return true
 end
 
@@ -181,6 +217,19 @@ package.preload["zen_bridge"] = function()
             else
                 local FM = package.loaded["apps/filemanager/filemanager"]
                 ui = FM and FM.instance
+                -- A book picked from any list opens in the app's reader.
+                local Reader = require("apps/reader/readerui")
+                Reader.showReader = function(_, file)
+                    send("B " .. require("ffi/util").realpath(file))
+                    leave()
+                end
+            end
+            if MENU and ui then
+                local ok, shown = pcall(menuEntry, ui)
+                if not (ok and shown) then
+                    require("logger").warn("menu entry", MENU, shown)
+                    self:show(require("ui/widget/infomessage"):new{ text = "There's nothing here yet." })
+                end
             end
             if PLUGIN and ui and not pluginMenu(ui) then
                 self:show(require("ui/widget/infomessage"):new{ text = PLUGIN .. ": this plugin has no menu here. Open it from KOReader's own menu." })
@@ -198,6 +247,14 @@ function require(name) -- luacheck: ignore
         local off = G_reader_settings:readSetting("plugins_disabled", {}) -- luacheck: ignore
         off.zenos, off.zen_ui = true, true
         G_reader_settings:saveSetting("plugins_disabled", off) -- luacheck: ignore
+        -- KOReader adds its data folder's plugins only while no list is set.
+        local ours = env("KO_HOME") .. "/plugins/"
+        local extra = G_reader_settings:readSetting("extra_plugin_paths") or {} -- luacheck: ignore
+        if type(extra) == "string" then extra = { extra } end
+        local listed = false
+        for _, path in ipairs(extra) do listed = listed or path == ours end
+        if not listed then extra[#extra + 1] = ours end
+        G_reader_settings:saveSetting("extra_plugin_paths", extra) -- luacheck: ignore
     end
     local m = realrequire(name)
     if name == "ui/uimanager" and not package.loaded["zen_bridge"] then

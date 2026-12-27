@@ -11,7 +11,7 @@ fn empty_rule_nested_hidden_sidecars_and_other_formats() -> Result<()> {
     for path in ["nested/Empty", ".hidden/empty", "Book.sdr/empty", "Text", "Dotfiles"] {
         std::fs::create_dir_all(root.join(path))?;
     }
-    std::fs::write(root.join("Text/notes.docx"), b"text")?;
+    std::fs::write(root.join("Text/notes.xlsx"), b"text")?;
     std::fs::write(root.join("Dotfiles/.hidden"), b"hidden")?;
     std::fs::write(root.join(".hidden/book.epub"), b"hidden")?;
     std::fs::write(root.join("Book.sdr/book.epub"), b"sidecar")?;
@@ -44,7 +44,7 @@ fn empty_rule_nested_hidden_sidecars_and_other_formats() -> Result<()> {
     let kindle = root.with_extension("kindle");
     std::fs::create_dir_all(kindle.join("Text"))?;
     std::fs::write(kindle.join("book.azw3"), b"kindle")?;
-    std::fs::write(kindle.join("Text/notes.docx"), b"text")?;
+    std::fs::write(kindle.join("Text/notes.xlsx"), b"text")?;
     let other_files = library(&kindle).index;
     std::fs::remove_dir_all(&kindle)?;
     assert_eq!(other_files.empty_folders, std::slice::from_ref(&kindle));
@@ -606,7 +606,7 @@ fn scans_mixed_epub_md_and_markdown_roots() -> Result<()> {
     std::fs::copy(fixtures.join("markdown-cover.png"), root.join("markdown-cover.png"))?;
     std::fs::copy(fixtures.join("prose.markdown"), root.join("Notes/prose.markdown"))?;
     std::fs::write(root.join("Notes/bare.MD"), "Plain text without heading.\n")?;
-    std::fs::write(root.join("ignore.docx"), "not a book\n")?;
+    std::fs::write(root.join("ignore.xlsx"), "not a book\n")?;
 
     let scanned = scan(&root, &Default::default(), false, &|| false, |_| {}).unwrap();
     assert_eq!(scanned.metadata_reads, 4);

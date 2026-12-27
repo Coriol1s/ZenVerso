@@ -11,11 +11,8 @@ use crate::ui::theme::Theme;
 use crate::ui::widget::DrawCx;
 use crate::ui::widgets::{ListEvent, MenuEvent, PopupMenu, Row};
 use crate::zen::import::{self, Sources};
-use crate::zen::{Config, MAX_TABS, Placed, SIZES, Tab, Widget, backup};
+use crate::zen::{Config, MAX_TABS, RESTART, Placed, SIZES, Tab, Widget, backup};
 use std::path::PathBuf;
-
-/// The launcher script starts the app again on this exit code.
-const RESTART: i32 = 87;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Item {
@@ -67,12 +64,13 @@ impl Setup {
             items.push(item);
             rows.push(row);
         };
-        let found = match (&self.sources.verso, &self.sources.zenos) {
-            (Some(_), Some(_)) => "Verso and ZenOS found on this device",
-            (Some(_), None) => "Verso found on this device",
-            (None, Some(_)) => "ZenOS found on this device",
-            (None, None) => "No Verso or ZenOS setup found",
+        let koreader = match (&self.sources.koreader, self.sources.zenos) {
+            (Some(_), true) => Some("ZenOS and your plugins"),
+            (Some(_), false) => Some("KOReader and your plugins"),
+            _ => None,
         };
+        let found = [self.sources.verso.as_ref().map(|_| "Verso"), koreader].into_iter().flatten().collect::<Vec<_>>();
+        let found = if found.is_empty() { "Nothing to import found".into() } else { format!("Found {}", found.join(", ")) };
         let working = self.job.is_some();
         let import = Row::new("Import my current setup").sub(found).icon(Icon::FolderInput);
         add(Item::Import, if working { import.value("Working…") } else { import.chevron() });

@@ -2,7 +2,7 @@
 //! `.tar.gz` part files of optional components. Pure reading, no threads and
 //! no writes: [`scan`] looks in the given folders, opens each candidate zip
 //! within a byte budget, reads the signed manifest embedded in it
-//! (`<prefix>verso/update/release/<version>/latest.json` with its `.minisig`),
+//! (`<prefix>zenverso/update/release/<version>/latest.json` with its `.minisig`),
 //! verifies it with [`verify_manifest`], decides with [`evaluate`] and picks
 //! the newest release newer than the installed one. Nothing read from a zip
 //! that failed verification is ever returned except as a [`Reason`].
@@ -23,7 +23,7 @@ use std::time::UNIX_EPOCH;
 
 /// Where a release's signed manifest lives, relative to the zip's prefix
 /// (and, once unpacked, to the storage root): `<RELEASE_DIR>/<version>/latest.json`.
-pub const RELEASE_DIR: &str = "verso/update/release";
+pub const RELEASE_DIR: &str = "zenverso/update/release";
 /// At most this many candidate zips are opened, newest first.
 pub const MAX_ZIPS: usize = 8;
 /// At most this many part files are considered, newest first.
@@ -116,7 +116,7 @@ pub struct Found {
 /// The zip name filter and the entry prefix of `platform`.
 fn zip_wanted(platform: Platform, name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    let Some(rest) = name.strip_prefix("verso-") else { return false };
+    let Some(rest) = name.strip_prefix("zenverso-") else { return false };
     let kobo = name.contains("-kobo");
     rest.starts_with(|c: char| c.is_ascii_digit()) && name.ends_with(".zip") && kobo == (platform == Platform::Kobo)
 }
@@ -238,7 +238,14 @@ fn read_zip(
         return Err(Reason::Damaged);
     }
     let (path_version, manifest_bytes, signature) = embedded(&file.path, platform, OPEN_BUDGET)?;
-    let manifest = verify_manifest(&manifest_bytes, &signature, keys, platform).map_err(|e| match e {
+    // Without keys a zip is as good as the reader who copied it here; its
+    // files are still checked against its manifest.
+    let manifest = if keys.is_empty() {
+        Manifest::parse(&manifest_bytes)
+    } else {
+        signature.as_deref().ok_or(Error::BadSignatureFile).and_then(|s| verify_manifest(&manifest_bytes, s, keys, platform))
+    }
+    .map_err(|e| match e {
         Error::UnsupportedFormat(_) => Reason::NeedsNewer,
         Error::Manifest(_) | Error::Catalog(_) => Reason::Damaged,
         _ => Reason::NotSigned,
@@ -253,7 +260,7 @@ fn read_zip(
         Err(Refusal::Stale { .. }) => Err(Reason::Damaged),
         Ok(Outcome::UpToDate) => Ok(Checked::Quiet(manifest.version)),
         Ok(Outcome::Available(offer)) => {
-            Ok(Checked::Offer(Box::new(Candidate { file: file.clone(), manifest, manifest_bytes, signature, offer })))
+            Ok(Checked::Offer(Box::new(Candidate { file: file.clone(), manifest, manifest_bytes, signature: signature.unwrap_or_default(), offer })))
         }
     }
 }
@@ -315,7 +322,7 @@ pub fn open_zip(path: &Path) -> Result<zip::ZipArchive<Budget<fs::File>>, Reason
 
 /// The version in the path of the zip's one embedded manifest, and its bytes
 /// and signature. Opening reads at most `budget` bytes.
-fn embedded(path: &Path, platform: Platform, budget: u64) -> Result<(Version, Vec<u8>, String), Reason> {
+fn embedded(path: &Path, platform: Platform, budget: u64) -> Result<(Version, Vec<u8>, Option<String>), Reason> {
     let left = Rc::new(Cell::new(budget));
     let mut zip = open(path, &left)?;
     // Reading the entries gets a finite budget too: a deflate stream of empty
@@ -334,8 +341,8 @@ fn embedded(path: &Path, platform: Platform, budget: u64) -> Result<(Version, Ve
     }
     let [(version, name)] = found.as_slice() else { return Err(Reason::NotReleaseZip) };
     let manifest = read_entry(&mut zip, name, MAX_MANIFEST_BYTES)?.ok_or(Reason::Damaged)?;
-    let signature = read_entry(&mut zip, &format!("{name}.minisig"), MAX_SIGNATURE_BYTES)?.ok_or(Reason::NotSigned)?;
-    let signature = String::from_utf8(signature).map_err(|_| Reason::NotSigned)?;
+    let signature = read_entry(&mut zip, &format!("{name}.minisig"), MAX_SIGNATURE_BYTES)?;
+    let signature = signature.map(String::from_utf8).transpose().map_err(|_| Reason::NotSigned)?;
     Ok((version.clone(), manifest, signature))
 }
 

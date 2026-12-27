@@ -27,6 +27,8 @@ pub struct Installed {
     pub path: PathBuf,
     /// In ZenVerso's folder, so it can be removed here.
     pub ours: bool,
+    /// Not switched off in KOReader's plugin list.
+    pub enabled: bool,
     pub receipt: Option<Receipt>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,10 +75,35 @@ fn meta(source: &str, key: &str) -> Option<String> {
     Some(text.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
+/// The plugins switched off, and further plugin folders, in KOReader's
+/// settings.
+fn switched(home: &Path) -> (Vec<String>, Vec<PathBuf>) {
+    use crate::annotations::lua::{self, Value};
+    let settings = std::fs::read(home.join("settings.reader.lua")).ok().and_then(|b| lua::parse(&b).ok());
+    let Some(Value::Table(settings)) = settings else { return Default::default() };
+    let off = match settings.get("plugins_disabled") {
+        Some(Value::Table(t)) => {
+            t.iter().filter(|(_, v)| matches!(v, Value::Scalar(s) if s == "true")).map(|(k, _)| k.clone()).collect()
+        }
+        _ => Vec::new(),
+    };
+    let extra = match settings.get("extra_plugin_paths") {
+        Some(Value::Table(t)) => t.values().filter_map(|v| v.string()).map(PathBuf::from).collect(),
+        Some(v) => v.string().map(PathBuf::from).into_iter().collect(),
+        None => Vec::new(),
+    };
+    (off, extra)
+}
+
 pub fn installed(store: &Store) -> Vec<Installed> {
-    let folders = [(host::home(store).join("plugins"), true)]
-        .into_iter()
-        .chain(host::koreader().map(|dir| (dir.join("plugins"), false)));
+    let home = host::home(store);
+    let (off, extra) = switched(&home);
+    let koreader = host::koreader();
+    // Every folder KOReader itself loads plugins from.
+    let extra = extra.into_iter().map(|dir| koreader.as_ref().map_or_else(|| dir.clone(), |k| k.join(&dir)));
+    let folders = std::iter::once((home.join("plugins"), true))
+        .chain(koreader.as_ref().map(|dir| (dir.join("plugins"), false)))
+        .chain(extra.map(|dir| (dir, false)));
     let mut found: Vec<Installed> = Vec::new();
     for (dir, ours) in folders {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -95,6 +122,7 @@ pub fn installed(store: &Store) -> Vec<Installed> {
                 title: meta(&source, "fullname").unwrap_or_else(|| name.to_owned()),
                 description: meta(&source, "description").unwrap_or_default(),
                 receipt: std::fs::read(path.join(RECEIPT)).ok().and_then(|b| serde_json::from_slice(&b).ok()),
+                enabled: !off.iter().any(|o| o == name),
                 name: name.to_owned(),
                 path,
                 ours,

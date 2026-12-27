@@ -3,16 +3,16 @@
 //! are; ZenOS's tab bar, Home widgets and Controls buttons are mapped to
 //! ours, and KOReader's settings seed the plugin host so plugins keep theirs.
 //! The originals are only read.
-use super::{Config, Placed, Tab, Widget, backup, host};
+use super::{Config, Placed, Stat, Tab, Widget, backup, host};
 use crate::annotations::lua::{self, Value};
 use crate::screens::top_drawer::Tile;
 use crate::store::Store;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// KOReader settings files larger than this (caches, mostly) stay behind.
-const SETTINGS_FILE_LIMIT: u64 = 40 * 1024 * 1024;
+/// KOReader files larger than this (caches, mostly) stay behind.
+const FILE_LIMIT: u64 = 40 * 1024 * 1024;
 /// Verso state that belongs to its own install.
 const VERSO_ONLY: [&str; 3] = ["update", "updates", "koreader"];
 
@@ -20,14 +20,17 @@ const VERSO_ONLY: [&str; 3] = ["update", "updates", "koreader"];
 pub struct Sources {
     /// Another Verso's `data` folder.
     pub verso: Option<PathBuf>,
-    /// KOReader's folder, when it holds a ZenOS setup.
-    pub zenos: Option<PathBuf>,
+    /// KOReader's folder, once it has been used.
+    pub koreader: Option<PathBuf>,
+    /// That folder holds a ZenOS setup.
+    pub zenos: bool,
 }
 pub fn find() -> Sources {
     let storage = crate::store::storage_root();
     Sources {
         verso: storage.map(|s| s.join("verso/data")).filter(|d| d.join("settings.json").is_file()),
-        zenos: host::koreader().filter(|k| zen_folder(k).is_some()),
+        zenos: host::koreader().is_some_and(|k| zen_folder(&k).is_some()),
+        koreader: host::koreader().filter(|k| k.join("settings.reader.lua").is_file()),
     }
 }
 fn zen_folder(koreader: &Path) -> Option<PathBuf> {
@@ -50,7 +53,7 @@ pub fn run(store: &Store, sources: &Sources) -> Result<Vec<String>> {
         scan_everything(&staging.join("settings.json"))?;
         done.push(format!("Verso's settings, highlights and {books} books' progress"));
     }
-    if let Some(koreader) = &sources.zenos {
+    if let Some(koreader) = &sources.koreader {
         let mut config = Config::load(store);
         let tiles = map_zenos(koreader, &mut config);
         config.import_offered = true;
@@ -59,8 +62,11 @@ pub fn run(store: &Store, sources: &Sources) -> Result<Vec<String>> {
             set_tiles(store, &staging, &tiles)?;
         }
         seed_host(koreader, &staging.join("koreader"))?;
-        done.push("ZenOS's tabs, Home layout and Controls".into());
-        done.push("KOReader's plugin settings".into());
+        if sources.zenos {
+            done.push("ZenOS's tabs, Home and Controls".into());
+        }
+        let plugins = super::plugins::installed(store).iter().filter(|p| !p.ours).count();
+        done.push(format!("{plugins} plugins with their settings and logins"));
     }
     backup::commit(store, &staging)?;
     Ok(done)
@@ -125,6 +131,16 @@ fn tab(id: &str) -> Option<Tab> {
         _ => return None,
     })
 }
+fn stat(id: &str) -> Option<Stat> {
+    Some(match id {
+        "today_pages" => Stat::TodayPages,
+        "today_duration" => Stat::TodayDuration,
+        "streak" => Stat::Streak,
+        "week_pages" => Stat::WeekPages,
+        "week_duration" => Stat::WeekDuration,
+        _ => return None,
+    })
+}
 fn widget(id: &str) -> Option<Widget> {
     Some(match id {
         "datetime" => Widget::Clock,
@@ -146,7 +162,8 @@ fn tile(id: &str) -> Option<Tile> {
         "exit" => Tile::Exit,
         "calibre" => Tile::Calibre,
         "zen_settings" => Tile::Settings,
-        "launcher" => Tile::Launcher,
+        "restart" => Tile::Restart,
+        "zenpm" => Tile::Plugins,
         _ => return None,
     })
 }
@@ -158,33 +175,25 @@ fn map_zenos(koreader: &Path, config: &mut Config) -> Vec<Tile> {
     if let Some(zen) = load(&dir.join("config.lua")) {
         let nav = at(&zen, &["navbar"]);
         let shown = at(&zen, &["navbar", "show_tabs"]);
-        let mut tabs: Vec<Tab> = list(at(&zen, &["navbar", "tab_order"]))
+        let tabs: Vec<Tab> = list(at(&zen, &["navbar", "tab_order"]))
             .into_iter()
             .filter(|id| on(shown, id) != Some(false))
             .filter_map(tab)
             .collect();
         if !tabs.is_empty() {
-            // Ours have no ZenOS counterpart; without them plugins are hidden.
-            for ours in [Tab::Plugins, Tab::Launcher] {
-                if tabs.len() < super::MAX_TABS && !tabs.contains(&ours) {
-                    tabs.push(ours);
-                }
-            }
             config.tabs = tabs;
         }
         config.tab_labels = on(nav, "show_labels").unwrap_or(config.tab_labels);
-        config.clock_24h = on(at(&zen, &["status_bar"]), "time_12h").map_or(config.clock_24h, |twelve| !twelve);
+        // Home's clock follows KOReader's own setting, the status bar ZenOS's.
+        let reader = load(&koreader.join("settings.reader.lua"));
+        let twelve = on(reader.as_ref(), "twelve_hour_clock").or_else(|| on(at(&zen, &["status_bar"]), "time_12h"));
+        config.clock_24h = twelve.map_or(config.clock_24h, |twelve| !twelve);
         let shown = at(&zen, &["quick_settings", "show_buttons"]);
         tiles = list(at(&zen, &["quick_settings", "button_order"]))
             .into_iter()
             .filter(|id| on(shown, id) != Some(false))
             .filter_map(tile)
             .collect();
-        for ours in [Tile::Plugins, Tile::Settings] {
-            if !tiles.is_empty() && !tiles.contains(&ours) {
-                tiles.push(ours);
-            }
-        }
     }
     if let Some(home) = load(&dir.join("home.lua")) {
         let enabled = at(&home, &["settings", "rows", "enabled"]);
@@ -198,24 +207,112 @@ fn map_zenos(koreader: &Path, config: &mut Config) -> Vec<Tile> {
         if !rows.is_empty() {
             config.home = rows;
         }
+        let stats: Vec<Stat> = list(at(&home, &["settings", "middle_stats_triplet"])).into_iter().filter_map(stat).collect();
+        if !stats.is_empty() {
+            config.stats = stats;
+        }
+        if let Some(quotes) = at(&home, &["settings", "quotes"]) {
+            let sources = at(quotes, &["sources"]);
+            let uses = |key| on(sources, key).unwrap_or(false);
+            (config.quote_bundled, config.quote_own) = (uses("default"), uses("custom"));
+            config.quote_highlights = uses("annotations");
+            let fits = on(Some(quotes), "automatic_font_size") != Some(false);
+            let size = at(quotes, &[if fits { "max_font_size" } else { "font_size" }]);
+            if let Some(Value::Scalar(size)) = size {
+                config.quote_size = size.parse().unwrap_or(config.quote_size);
+            }
+        }
     }
     tiles
 }
 
-/// KOReader's own settings and each plugin's, without books' caches.
+/// What KOReader ships or can make again. Everything else in its folder is
+/// the reader's: settings, plugins' own files and logins.
+const KOREADER_OWN: [&str; 27] = [
+    "cache", "common", "data", "ffi", "fonts", "frontend", "jit", "l10n", "libs", "ota", "plugins", "resources",
+    "screenshots", "history", "docsettings", "hashdocsettings", "tools", "scripts", "dropbear", "luajit", "tar", "sdcv",
+    "fbink", "scp", "sftp-server", "zsync2", "dbclient",
+];
+
+/// Copies KOReader's settings, each plugin's settings, logins and files, and
+/// its patches into the plugin host's own folder. Plugins themselves run
+/// from where they are.
 fn seed_host(koreader: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to.join("settings"))?;
-    if koreader.join("settings.reader.lua").is_file() {
-        std::fs::copy(koreader.join("settings.reader.lua"), to.join("settings.reader.lua"))?;
-    }
-    for entry in std::fs::read_dir(koreader.join("settings")).into_iter().flatten().flatten() {
+    for entry in std::fs::read_dir(koreader)?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let small = entry.metadata().is_ok_and(|m| m.is_file() && m.len() <= SETTINGS_FILE_LIMIT);
-        if small && !name.contains("cache") && !name.ends_with(".old") {
-            std::fs::copy(entry.path(), to.join("settings").join(name))?;
+        let Ok(kind) = entry.file_type() else { continue };
+        let program = [".lua.old", ".sh", ".md", ".txt", ".log", ".so"].iter().any(|e| name.ends_with(e))
+            || matches!(name.as_str(), "reader.lua" | "datastorage.lua" | "setupkoenv.lua" | "defaults.lua");
+        if KOREADER_OWN.contains(&name.as_str()) || (kind.is_file() && (program || !name.contains('.'))) {
+            continue;
+        }
+        copy_tree(&entry.path(), &to.join(name), 0)?;
+    }
+    // Plugins that keep lasting data among the caches (calibre's libraries,
+    // feeds already read) expect it there.
+    for name in ["calibre", "newsdownloader.sqlite"] {
+        let from = koreader.join("cache").join(name);
+        if from.exists() {
+            copy_tree(&from, &to.join("cache").join(name), 0)?;
         }
     }
+    Ok(std::fs::create_dir_all(to.join("plugins"))?)
+}
+fn copy_tree(from: &Path, to: &Path, depth: usize) -> Result<()> {
+    let name = from.file_name().unwrap_or_default().to_string_lossy();
+    let info = std::fs::symlink_metadata(from)?;
+    if info.is_dir() && depth < 8 {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)?.flatten() {
+            copy_tree(&entry.path(), &to.join(entry.file_name()), depth + 1)?;
+        }
+    } else if info.is_file() && info.len() <= FILE_LIMIT && !name.starts_with("bookinfo_cache") && !name.ends_with(".old")
+    {
+        std::fs::create_dir_all(to.parent().unwrap_or(to))?;
+        std::fs::copy(from, to).with_context(|| format!("copying {name}"))?;
+    }
     Ok(())
+}
+
+/// The quotes in ZenOS's `quotes.lua` and its `quotes` folder: text, and who
+/// said it. The files are written by hand, so only `text`, `author` and
+/// `title` strings are looked for.
+pub fn own_quotes(store: &Store) -> Vec<(String, String)> {
+    let Some(dir) = zen_folder(&host::home(store)) else { return Vec::new() };
+    let more = std::fs::read_dir(dir.join("quotes")).into_iter().flatten().flatten().map(|e| e.path());
+    std::iter::once(dir.join("quotes.lua"))
+        .chain(more)
+        .filter_map(|file| std::fs::read_to_string(file).ok())
+        .flat_map(|source| quotes_in(&source))
+        .collect()
+}
+fn quotes_in(source: &str) -> Vec<(String, String)> {
+    let field = |entry: &str, key: &str| -> Option<String> {
+        let rest = entry.split_once(&format!("{key} "))?.1.trim_start().strip_prefix('=')?.trim_start();
+        let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let (mut text, mut escaped) = (String::new(), false);
+        for c in rest[1..].chars() {
+            match c {
+                _ if std::mem::take(&mut escaped) => text.push(if c == 'n' { ' ' } else { c }),
+                '\\' => escaped = true,
+                c if c == quote => return Some(text),
+                c => text.push(c),
+            }
+        }
+        None
+    };
+    let code: String =
+        source.lines().filter(|l| !l.trim_start().starts_with("--")).flat_map(|l| [l, "\n"]).collect();
+    code.split("text ")
+        .skip(1)
+        .filter_map(|entry| {
+            let entry = format!("text {entry}");
+            let text = field(&entry, "text")?;
+            let from = [field(&entry, "author"), field(&entry, "title")].into_iter().flatten();
+            Some((text, from.filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -243,9 +340,31 @@ mod tests {
         .unwrap();
         let mut config = Config::default();
         let tiles = map_zenos(dir.path(), &mut config);
-        assert_eq!(config.tabs, [Tab::Library, Tab::Series, Tab::Home, Tab::Plugins, Tab::Launcher]);
+        assert_eq!(config.tabs, [Tab::Library, Tab::Series, Tab::Home]);
         assert!(!config.tab_labels && config.clock_24h);
         assert_eq!(config.home.iter().map(|p| p.widget).collect::<Vec<_>>(), [Widget::Quote, Widget::Strip]);
-        assert_eq!(tiles, [Tile::Wifi, Tile::DarkMode, Tile::Plugins, Tile::Settings]);
+        assert_eq!(tiles, [Tile::Wifi, Tile::DarkMode]);
+    }
+
+    #[test]
+    fn plugin_logins_come_along_and_koreader_itself_stays() {
+        let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let write = |name: &str| {
+            let path = from.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x").unwrap();
+        };
+        let kept = ["settings/a.lua", "settings/some/login.json", "settings/notes_cache.lua", "rakuyomi/db.sqlite", "tokens.json", "patches/2-x.lua", "settings.reader.lua", "cache/calibre/books.dat"];
+        let left = ["reader.lua", "frontend/x.lua", "plugins/a.koplugin/main.lua", "luajit", "cache/page.bin", "settings/bookinfo_cache.sqlite3", "koreader.sh"];
+        kept.iter().chain(&left).for_each(|f| write(f));
+        seed_host(from.path(), to.path()).unwrap();
+        assert!(kept.iter().all(|f| to.path().join(f).is_file()));
+        assert!(left.iter().all(|f| !to.path().join(f).exists()));
+    }
+
+    #[test]
+    fn reads_hand_written_quotes() {
+        let source = "return {\n -- { text = \"no\" },\n { text = \"Say \\\"hi\\\"\", author = 'Me', title = \"T\" },\n { text = \"Alone\" } }";
+        assert_eq!(quotes_in(source), [("Say \"hi\"".into(), "Me, T".into()), ("Alone".into(), String::new())]);
     }
 }

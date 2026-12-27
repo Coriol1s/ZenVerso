@@ -284,7 +284,7 @@ mod tests {
         }
         // Other formats ignore the rule; an unknown size leaves only the name.
         assert!(BookFormat::listed(Path::new("README.epub"), &off, || unreachable!()));
-        assert!(!BookFormat::listed(Path::new("notes.docx"), &on, || unreachable!()));
+        assert!(!BookFormat::listed(Path::new("notes.xlsx"), &on, || unreachable!()));
         assert!(BookFormat::listed(Path::new("novel.txt"), &on, || None));
         assert!(!BookFormat::listed(Path::new("readme.txt"), &on, || None));
     }
@@ -311,7 +311,7 @@ mod tests {
             ("archive.zip", None),
             ("fb2.zip", None),
             (".txt", None),
-            ("saga.cbr", None),
+            ("saga.cba", None),
             ("pdf.epub", Some(BookFormat::Epub)),
             ("no_extension", None),
             ("dir.epub/readme", None),
@@ -351,7 +351,9 @@ mod tests {
             BookFormat::ALL_EXTENSIONS,
             ["epub", "md", "markdown", "pdf", "cbz", "cbt", "fb2", "fbz", "fb2.zip", "txt"]
         );
-        let mut listed: Vec<_> = EXTENSIONS.iter().map(|(e, _)| *e).collect();
+        // Verso's own; the formats ZenVerso adds are not in it.
+        let ours = |f: &BookFormat| matches!(f, BookFormat::Document | BookFormat::External);
+        let mut listed: Vec<_> = EXTENSIONS.iter().filter(|(_, f)| !ours(f)).map(|(e, _)| *e).collect();
         listed.sort();
         let mut all = BookFormat::ALL_EXTENSIONS.to_vec();
         all.sort();

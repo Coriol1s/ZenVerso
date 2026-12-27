@@ -168,6 +168,8 @@ pub enum TopDrawerBookAction {
     CloseBook,
     /// Open in-book search.
     Search,
+    /// Leave any open book, then go there in Home or Library.
+    Go(top_drawer::Go),
 }
 
 pub trait Screen {

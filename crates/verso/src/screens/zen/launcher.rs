@@ -118,7 +118,7 @@ impl Screen for Launcher {
             }
             Entry::Plugins => Action::Push(Box::new(plugins::Plugins::new(t, screen, store, waker))),
             Entry::KOReader => {
-                let request = Request { title: "KOReader".into(), book: host::open_book(), plugin: None };
+                let request = Request { title: "KOReader".into(), book: host::open_book(), ..Request::default() };
                 Action::Push(Box::new(super::panel::Panel::new(t, screen, &store, waker, &request)))
             }
             Entry::Setup => Action::Push(Box::new(super::setup::Setup::new(t, screen, store, waker))),

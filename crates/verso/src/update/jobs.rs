@@ -175,7 +175,7 @@ impl Updates {
     }
 
     /// Keeps the verified manifest and its signature beside the staged
-    /// update, where `verso/update/release/<version>/` holds a release's.
+    /// update, where `zenverso/update/release/<version>/` holds a release's.
     /// The update is staged already, so a failure is only logged.
     fn keep_release(&self, version: &Version, manifest: &[u8], signature: &str) {
         let dir = self.paths.root.join(verso_update::files::RELEASE_DIR).join(version.to_string());

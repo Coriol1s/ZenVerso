@@ -52,7 +52,7 @@ use status::offered;
 /// `.github/workflows/updates-mirror.yml` fills from each published GitHub
 /// Release: each platform's manifest ([`manifest_path`]) under this folder.
 /// Archive URLs resolve against the manifest. `VERSO_UPDATE_URL` replaces it.
-pub const RELEASES_URL: &str = "https://zenverso.invalid/";
+pub const RELEASES_URL: &str = "https://github.com/Coriol1s/ZenVerso/releases/latest/download/";
 
 /// A platform's manifest in a release folder: the Kindle's `latest.json`
 /// at its root, the Kobo's in `kobo/` with the Kobo's archives beside it.
@@ -157,6 +157,7 @@ impl Paths {
 pub struct Source {
     /// The manifest; its signature is the same address plus `.minisig`.
     pub url: String,
+    /// None: the address alone vouches for the manifest.
     pub keys: Vec<String>,
 }
 
@@ -170,8 +171,11 @@ impl Source {
             std::env::var("VERSO_UPDATE_URL").ok().as_deref(),
             crate::platform::release_platform() == verso_update::Platform::Kobo,
         );
-        let keys = // Not Verso's keys: one of its releases would replace this fork's files.
-        test_key().into_iter().collect();
+        // Never Verso's keys: one of its releases would replace this fork's
+        // files. ZenVerso's own releases carry no signature: they are trusted
+        // because they come over HTTPS from its GitHub repository, and every
+        // archive and file is checked against the manifest's SHA-256.
+        let keys = test_key().into_iter().collect();
         Self { url, keys }
     }
 
@@ -467,7 +471,7 @@ impl Inner {
     /// Whether an automatic check should run. Never on development installs.
     fn auto_due(&self, now: u64) -> bool {
         let dev = self.installed.as_ref().and_then(Option::as_ref).is_none_or(|i| i.dev);
-        !dev && cfg!(test) && check::auto_check_due(&self.state, now)
+        !dev && check::auto_check_due(&self.state, now)
     }
 
     /// Whether an automatic check may turn Wi-Fi on for itself: due, and

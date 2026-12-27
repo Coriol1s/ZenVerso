@@ -94,11 +94,11 @@ mod tests {
 
     #[test]
     fn tells_replaced_binaries() {
-        let ours = "/mnt/us/verso/bin/dropbear";
+        let ours = "/mnt/us/zenverso/bin/dropbear";
         assert!(!replaced_exe(ours, ours), "current");
-        assert!(replaced_exe("/mnt/us/verso/bin/dropbear (deleted)", ours), "renamed over");
-        assert!(replaced_exe("/mnt/us/verso/update/previous/files/verso/bin/dropbear", ours), "moved aside");
-        assert!(replaced_exe("/mnt/us/verso/update/previous/files/verso/bin/dropbear (deleted)", ours));
+        assert!(replaced_exe("/mnt/us/zenverso/bin/dropbear (deleted)", ours), "renamed over");
+        assert!(replaced_exe("/mnt/us/zenverso/update/previous/files/zenverso/bin/dropbear", ours), "moved aside");
+        assert!(replaced_exe("/mnt/us/zenverso/update/previous/files/zenverso/bin/dropbear (deleted)", ours));
         assert!(!replaced_exe("/mnt/us/koreader/dropbear", ours), "KOReader's");
         assert!(!replaced_exe("/mnt/us/koreader/dropbear (deleted)", ours), "KOReader's, updated");
     }

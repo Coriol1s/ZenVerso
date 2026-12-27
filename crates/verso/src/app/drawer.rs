@@ -9,7 +9,7 @@ use super::App;
 use crate::geom::Rect;
 use crate::platform::{RefreshMode, SleepRefusal, Update, Waker, wifi};
 use crate::screens::TopDrawerBookAction;
-use crate::screens::top_drawer::{self, DrawerEvent, DrawerWorker, NetOps, TopDrawer};
+use crate::screens::top_drawer::{self, DrawerEvent, Go, DrawerWorker, NetOps, TopDrawer};
 use crate::store::{AutoRotate, Store};
 use crate::sync::service::{Ask, Asker};
 use crate::ui::gesture::{Direction, Gesture};
@@ -142,6 +142,10 @@ impl App {
             .with_auto_brightness(&self.theme, services.store.has_light_sensor().then_some(self.auto_brightness))
             .with_on_levels(settings.light_on),
         );
+        if !cfg!(test) {
+            let store = services.store.clone();
+            self.drawer = self.drawer.take().map(|d| d.with_zen(&self.theme, store));
+        }
         self.needs_redraw = true;
     }
 
@@ -200,9 +204,10 @@ impl App {
 
     fn drawer_gesture(&mut self, g: Gesture) {
         let Some(drawer) = &mut self.drawer else { return };
-        let before = (drawer.visual_state(), drawer.auto_pressed());
+        let before = (drawer.visual_state(), drawer.auto_pressed(), drawer.zen_state());
         let event = drawer.on_gesture(&g);
-        if event.is_some() || (drawer.visual_state(), drawer.auto_pressed()) != before {
+        drawer.settle(&self.theme);
+        if event.is_some() || (drawer.visual_state(), drawer.auto_pressed(), drawer.zen_state()) != before {
             self.needs_redraw = true;
         }
         let Some(event) = event else { return };
@@ -399,17 +404,12 @@ impl App {
                 let screen = Box::new(crate::screens::transfer::TransferScreen::new(&self.theme, bounds, store, waker));
                 self.apply(crate::screens::Action::Push(screen));
             }
-            event @ (DrawerEvent::Plugins | DrawerEvent::Launcher) => {
+            DrawerEvent::Restart => {
                 self.drop_drawer();
-                let Some(services) = &self.services else { return };
-                let (store, waker) = (services.store.clone(), services.waker.clone());
-                use crate::screens::zen::{launcher::Launcher, plugins::Plugins};
-                let screen: Box<dyn crate::screens::Screen> = match event {
-                    DrawerEvent::Plugins => Box::new(Plugins::new(&self.theme, bounds, store, waker)),
-                    _ => Box::new(Launcher::new(&self.theme, bounds, store, waker)),
-                };
-                self.apply(crate::screens::Action::Push(screen));
+                self.apply(crate::screens::Action::ExitWith(crate::zen::RESTART));
             }
+            DrawerEvent::Plugins => self.drawer_go(Go::Plugins),
+            DrawerEvent::Zen(go) => self.drawer_go(go),
             DrawerEvent::Calibre => {
                 self.drop_drawer();
                 let Some(services) = &self.services else { return };
@@ -418,6 +418,59 @@ impl App {
                 self.apply(crate::screens::Action::Push(screen));
             }
         }
+    }
+
+    /// Opens what a menu entry leads to: a screen over this one, or a place
+    /// in Home and Library, which lie under every other screen.
+    fn drawer_go(&mut self, go: Go) {
+        use crate::screens::{Action, zen};
+        use crate::zen::host::{Request, open_book};
+        let plugin = match go {
+            Go::Plugin(i) => self.drawer.as_ref().and_then(|d| d.plugin(i)),
+            _ => None,
+        };
+        self.drop_drawer();
+        let Some(services) = &self.services else { return };
+        let (t, bounds) = (&self.theme, self.canvas.bounds());
+        let (store, waker) = (services.store.clone(), services.waker.clone());
+        let panel = |request: Request| {
+            Action::Push(Box::new(zen::panel::Panel::new(t, bounds, &store, waker.clone(), &request)))
+        };
+        let action = match go {
+            Go::Online => Action::Push(Box::new(zen::online::Online::new(t, bounds, store, waker))),
+            Go::Highlights => Action::Push(Box::new(zen::highlights::Highlights::new(t, bounds, store, waker))),
+            Go::Stats => Action::Push(Box::new(crate::screens::stats::StatsScreen::new(t, bounds, store, waker))),
+            Go::Plugins => Action::Push(Box::new(zen::plugins::Plugins::new(t, bounds, store, waker))),
+            Go::Setup => Action::Push(Box::new(zen::setup::Setup::new(t, bounds, store, waker))),
+            Go::Koreader => panel(Request { title: "KOReader".into(), book: open_book(), ..Request::default() }),
+            Go::Menu(id, title) => {
+                panel(Request { title: title.into(), menu: Some(id.into()), ..Request::default() })
+            }
+            Go::Plugin(_) => {
+                let Some((name, title)) = plugin else { return };
+                panel(Request { title, book: open_book(), plugin: Some(name), ..Request::default() })
+            }
+            Go::Home | Go::View(_) | Go::Search | Go::LastBook | Go::Rescan => {
+                self.to_books();
+                return self.with_screen(|screen, cx| screen.on_top_drawer_book(TopDrawerBookAction::Go(go), cx));
+            }
+        };
+        self.apply(action);
+    }
+
+    /// Closes every screen over Home and Library.
+    fn to_books(&mut self) {
+        if self.stack.len() < 2 {
+            return;
+        }
+        for screen in self.stack.iter_mut().skip(1) {
+            screen.on_leave();
+        }
+        self.stack.truncate(1);
+        self.with_screen(|screen, cx| {
+            screen.on_return(cx);
+            crate::screens::Action::None
+        });
     }
 
     /// The Sync tile: sends *Sync now* (pushing the open book's page on
@@ -1168,6 +1221,7 @@ pub(super) mod tests {
             }
             fn on_top_drawer_book(&mut self, action: TopDrawerBookAction, _: &mut EventCx) -> Action {
                 match action {
+                    TopDrawerBookAction::Go(_) => {}
                     TopDrawerBookAction::CloseBook => self.closed.set(self.closed.get() + 1),
                     TopDrawerBookAction::Search => self.searched.set(self.searched.get() + 1),
                 }

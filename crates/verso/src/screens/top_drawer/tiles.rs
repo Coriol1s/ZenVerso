@@ -48,12 +48,12 @@ impl Tile {
         Tile::Screenshot,
         Tile::Transfer,
         Tile::Calibre,
-        Tile::Plugins,
-        Tile::Launcher,
         Tile::Sleep,
         Tile::Exit,
         Tile::Report,
         Tile::About,
+        Tile::Plugins,
+        Tile::Restart,
         Tile::Settings,
     ];
 
@@ -69,7 +69,7 @@ impl Tile {
             Tile::Transfer => l10n.t("tile-transfer"),
             Tile::Calibre => l10n.t("tile-calibre"),
             Tile::Plugins => "Plugins".into(),
-            Tile::Launcher => "Launcher".into(),
+            Tile::Restart => "Restart".into(),
             Tile::Settings => l10n.t("tile-settings"),
             Tile::Sleep => l10n.t("tile-sleep"),
             Tile::Exit => l10n.t("tile-exit"),
@@ -96,7 +96,7 @@ impl Tile {
             Tile::SwapPageButtons => Some(PageId::Reading),
             Tile::Sync => Some(PageId::ProgressSync),
             // Bluetooth pairs in Amazon's Settings, which Verso doesn't open.
-            Tile::Plugins | Tile::Launcher => None,
+            Tile::Plugins | Tile::Restart => None,
             Tile::Bluetooth | Tile::Screenshot | Tile::Report | Tile::About | Tile::Exit | Tile::Settings => None,
         }
     }
@@ -113,7 +113,7 @@ impl Tile {
             Tile::Transfer => Icon::Transfer,
             Tile::Calibre => Icon::Library,
             Tile::Plugins => Icon::Plug,
-            Tile::Launcher => Icon::Launcher,
+            Tile::Restart => Icon::ZenRestart,
             Tile::Settings => Icon::Settings,
             Tile::Sleep => Icon::Power,
             Tile::Exit => Icon::Exit,

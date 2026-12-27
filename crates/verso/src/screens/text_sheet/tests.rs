@@ -63,7 +63,7 @@ fn module(id: &str, description: &str) -> Module {
         unpacked: 0,
         min_app: None,
         hash: String::new(),
-        install: format!("verso/fonts/{id}"),
+        install: format!("zenverso/fonts/{id}"),
     }
 }
 
@@ -319,7 +319,7 @@ fn all_controls_edit_typography_and_hold_repeats() {
 fn more_fonts_ends_the_last_page() {
     let t = Theme::for_dpi(300);
     let fonts: Vec<_> = (0..12).map(|i| FontFace { name: format!("Font {i:02}"), file: None }).collect();
-    let words = Module { install: "verso/wordforms".into(), ..module("wordforms-ru", "Lookup") };
+    let words = Module { install: "zenverso/wordforms".into(), ..module("wordforms-ru", "Lookup") };
     let l10n = L10n::default();
     assert!(MoreFonts::new(std::slice::from_ref(&words), l10n).is_none());
     let more = MoreFonts::new(
@@ -359,7 +359,7 @@ fn kindle_reading_families_include_only_recognized_variants() {
 #[test]
 fn menus_list_known_kindle_fonts_by_book_script_and_the_chosen_font() {
     let folders =
-        [(Path::new("/usr/java/lib/fonts"), KINDLE_FONTS), (Path::new("/mnt/us/verso/fonts/scripts"), SCRIPTS_FONTS)];
+        [(Path::new("/usr/java/lib/fonts"), KINDLE_FONTS), (Path::new("/mnt/us/zenverso/fonts/scripts"), SCRIPTS_FONTS)];
     let face = |name: &str, dir: &str| FontFace { name: name.into(), file: Some(Path::new(dir).join("f.ttf")) };
     let kindle = |name: &str| face(name, "/usr/java/lib/fonts");
     let fonts = [
@@ -371,11 +371,11 @@ fn menus_list_known_kindle_fonts_by_book_script_and_the_chosen_font() {
         kindle("STBShusong"),
         kindle("STSongTC"),
         kindle("TBMincho"),
-        face("Literata", "/mnt/us/verso/fonts"),
+        face("Literata", "/mnt/us/zenverso/fonts"),
         face("Literata", "/mnt/us/fonts"),
-        face("Charis", "/mnt/us/verso/fonts/serif"),
-        face("Noto Serif Thai", "/mnt/us/verso/fonts/scripts"),
-        face("Padauk", "/mnt/us/verso/fonts/scripts"),
+        face("Charis", "/mnt/us/zenverso/fonts/serif"),
+        face("Noto Serif Thai", "/mnt/us/zenverso/fonts/scripts"),
+        face("Padauk", "/mnt/us/zenverso/fonts/scripts"),
     ];
     let names = |language: &str, current: &str| {
         let listed = menu_fonts(&fonts, &folders, language, current);
@@ -432,3 +432,4 @@ fn font_list_back_close_and_pick_routing() {
     let pick = list.row_rect(2).center();
     assert!(matches!(tap_list(&mut list, pick), Some(FontEvent::Chosen(name)) if name == "Source Serif 4"));
 }
+

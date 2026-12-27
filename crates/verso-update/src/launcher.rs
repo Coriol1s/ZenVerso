@@ -48,19 +48,19 @@ pub const EXIT_PASSCODE: i32 = 89;
 /// naming the job; the next launch finishes it. The launcher renames one
 /// to the next, so the journal can't be half written.
 pub const JOURNAL_PATHS: [&str; 3] =
-    ["verso/update/journal-install", "verso/update/journal-rollback", "verso/update/journal-cleanup"];
+    ["zenverso/update/journal-install", "zenverso/update/journal-rollback", "zenverso/update/journal-cleanup"];
 /// The replaced files, at their paths under `files/`, and the plan that
 /// replaced them (`plan.txt`), kept until the next update.
-pub const PREVIOUS_DIR: &str = "verso/update/previous";
-pub const PREVIOUS_PLAN: &str = "verso/update/previous/plan.txt";
+pub const PREVIOUS_DIR: &str = "zenverso/update/previous";
+pub const PREVIOUS_PLAN: &str = "zenverso/update/previous/plan.txt";
 /// Present while the version in [`PREVIOUS_PLAN`] is on trial: how many
 /// times it was started without creating the started marker.
-pub const TRIAL_PATH: &str = "verso/update/trial";
+pub const TRIAL_PATH: &str = "zenverso/update/trial";
 /// Why the launcher went back, for the restored version to tell.
-pub const ROLLBACK_PATH: &str = "verso/update/rollback.json";
+pub const ROLLBACK_PATH: &str = "zenverso/update/rollback.json";
 /// Written by a release zip so the launcher clears stale update state from
 /// any earlier in-app update before running the hand-installed version.
-pub const HAND_INSTALL_PATH: &str = "verso/update/hand-install";
+pub const HAND_INSTALL_PATH: &str = "zenverso/update/hand-install";
 /// The `rollback.json` format this build reads; unknown formats are ignored.
 pub const ROLLBACK_FORMAT: u32 = 1;
 
@@ -211,7 +211,7 @@ mod tests {
 
     #[test]
     fn reads_the_plan_header() {
-        let plan = "verso-plan\t1\nversion\t0.3.0\nfrom\t0.2.1\nremove\tverso/x\ninstall\ta\tb\n";
+        let plan = "verso-plan\t1\nversion\t0.3.0\nfrom\t0.2.1\nremove\tzenverso/x\ninstall\ta\tb\n";
         assert_eq!(parse_plan_header(plan), Some(Previous { current: v("0.3.0"), previous: Some(v("0.2.1")) }));
         let no_from = "verso-plan\t1\nversion\t0.3.0\ninstall\ta\tb\n";
         assert_eq!(parse_plan_header(no_from), Some(Previous { current: v("0.3.0"), previous: None }));
@@ -220,7 +220,7 @@ mod tests {
         assert_eq!(parse_plan_header(""), None);
         // Go back restores the version before; a module change has none.
         assert_eq!(parse_plan_header(plan).unwrap().go_back(), Some(&v("0.2.1")));
-        let module = "verso-plan\t1\nversion\t0.3.0\nfrom\t0.3.0\nremove\tverso/x\n";
+        let module = "verso-plan\t1\nversion\t0.3.0\nfrom\t0.3.0\nremove\tzenverso/x\n";
         assert_eq!(parse_plan_header(module).unwrap().go_back(), None);
     }
 

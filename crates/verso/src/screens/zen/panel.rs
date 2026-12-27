@@ -9,13 +9,16 @@ use crate::ui::gesture::Gesture;
 use crate::ui::theme::{INK2, Theme};
 use crate::ui::widget::DrawCx;
 use crate::ui::widgets::TopBar;
-use crate::zen::host::{Event, Host, Request};
+use crate::zen::host::{self, Event, Host, Request};
 use std::time::Instant;
 
 pub struct Panel {
     top: TopBar,
     area: Rect,
     host: Option<Host>,
+    store: Store,
+    waker: Waker,
+    dpi: u32,
     error: Option<String>,
     pixels: Vec<u8>,
     ready: bool,
@@ -33,10 +36,11 @@ impl Panel {
         let mut top = TopBar::new(request.title.clone(), true);
         top.place(screen, t);
         let area = screen.split_top(t.top_bar + t.border).1;
-        let host = Host::start(store, request, (area.w, area.h), t.dpi as u32, waker);
+        let host = Host::start(store, request, (area.w, area.h), t.dpi as u32, waker.clone());
         let error = host.as_ref().err().map(super::failed);
         let _wifi = store.wifi().hold("plugin");
-        Self { top, area, host: host.ok(), error, pixels: Vec::new(), ready: false, leaving: false, gone: None, touching: false, _wifi }
+        let (store, dpi) = (store.clone(), t.dpi as u32);
+        Self { top, area, host: host.ok(), store, waker, dpi, error, pixels: Vec::new(), ready: false, leaving: false, gone: None, touching: false, _wifi }
     }
     fn leave(&mut self) -> Action {
         match &mut self.host {
@@ -152,7 +156,21 @@ impl Screen for Panel {
         if self.leaving && (self.host.is_none() || late) {
             self.host = None;
             cx.refresh(cx.screen, RefreshMode::Full);
-            return Action::Pop;
+            let Some(path) = host::take_picked() else { return Action::Pop };
+            if let Some(book) = self.store.library().books.into_iter().find(|b| b.path == path) {
+                return Action::OpenBook(Box::new(book));
+            }
+            // Not a book in the library: KOReader shows it here.
+            let id = path.to_string_lossy().into_owned();
+            let request = Request { book: Some(host::OpenBook { path, id, place: String::new() }), ..Request::default() };
+            match Host::start(&self.store, &request, (self.area.w, self.area.h), self.dpi, self.waker.clone()) {
+                Ok(host) => (self.host, self.gone, self.ready, self.leaving) = (Some(host), None, false, false),
+                Err(e) => {
+                    self.error = Some(super::failed(&e));
+                    (self.leaving, self.gone) = (false, None);
+                }
+            }
+            return Action::None;
         }
         Action::None
     }

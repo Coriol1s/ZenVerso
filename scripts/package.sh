@@ -75,11 +75,12 @@ if [ "$KOBO" = 1 ]; then
     set -- --components dist/kobo/components.json --stage target/package/stage-kobo --kobo --root-file dist/kobo/Verso.png
 else
     scripts/stage.sh
-    set -- --components dist/components.json --stage target/package/stage --kpm dist/kindle/kpm
+    set -- --components dist/components.json --stage target/package/stage
 fi
 
 echo "==> packaging Verso $VERSION ($RELEASED) in $OUT"
 rm -rf "$OUT"
 target/debug/verso-release pack "$@" --out "$OUT" --version "$VERSION" --released "$RELEASED" --notes "$NOTES"
+# The same address for every version, for the first install.
+[ "$KOBO" = 1 ] || cp "$OUT/zenverso-$VERSION.zip" "$OUT/zenverso.zip"
 ls -l "$OUT"
-echo "==> next: scripts/sign-release.sh, then publish"

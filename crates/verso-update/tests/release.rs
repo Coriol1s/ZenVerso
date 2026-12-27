@@ -15,11 +15,11 @@ use verso_update::{
 fn specs() -> Vec<ComponentSpec> {
     serde_json::from_str(
         r#"[
-            {"id": "app", "install": "verso", "required": true},
-            {"id": "launcher", "install": "verso", "required": true},
+            {"id": "app", "install": "zenverso", "required": true},
+            {"id": "launcher", "install": "zenverso", "required": true},
             {"id": "scriptlet", "install": "documents", "required": true},
-            {"id": "fonts", "install": "verso/fonts", "required": true},
-            {"id": "extra", "install": "verso/fonts/extra", "required": false, "description": "Optional"}
+            {"id": "fonts", "install": "zenverso/fonts", "required": true},
+            {"id": "extra", "install": "zenverso/fonts/extra", "required": false, "description": "Optional"}
         ]"#,
     )
     .unwrap()
@@ -97,8 +97,8 @@ fn packs_a_release() {
             "latest.json",
             "launcher-0.3.0.tar.gz",
             "scriptlet-0.3.0.tar.gz",
-            "verso-0.3.0.kpkg",
-            "verso-0.3.0.zip"
+            "zenverso-0.3.0.kpkg",
+            "zenverso-0.3.0.zip"
         ]
     );
     // latest.json is what pack returned, and parses with every check.
@@ -106,7 +106,7 @@ fn packs_a_release() {
     // The optional component is offered (the zip and .kpkg leave it out).
     let extra = m.component("extra").unwrap();
     assert!(!extra.required);
-    assert_eq!((extra.install.as_str(), extra.description.as_str()), ("verso/fonts/extra", "Optional"));
+    assert_eq!((extra.install.as_str(), extra.description.as_str()), ("zenverso/fonts/extra", "Optional"));
     let fonts = m.component("fonts").unwrap();
     assert_eq!(
         fonts.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
@@ -134,38 +134,38 @@ fn zip_installs_required_components() {
     let tmp = TempDir::new().unwrap();
     let out = tmp.path().join("out");
     let m = pack(&stage(tmp.path()), &out);
-    let mut zip = zip::ZipArchive::new(fs::File::open(out.join("verso-0.3.0.zip")).unwrap()).unwrap();
+    let mut zip = zip::ZipArchive::new(fs::File::open(out.join("zenverso-0.3.0.zip")).unwrap()).unwrap();
     let names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
     assert_eq!(
         names,
         [
             "documents/",
-            "verso/",
-            "verso/fonts/",
-            "verso/fonts/licences/",
-            "verso/update/",
-            "verso/update/release/",
-            "verso/update/release/0.3.0/",
+            "zenverso/",
+            "zenverso/fonts/",
+            "zenverso/fonts/licences/",
+            "zenverso/update/",
+            "zenverso/update/release/",
+            "zenverso/update/release/0.3.0/",
             "documents/Verso.sh",
-            "verso/fonts/Literata-Regular.ttf",
-            "verso/fonts/licences/OFL.txt",
-            "verso/installed.json",
-            "verso/update/hand-install",
-            "verso/update/release/0.3.0/latest.json",
-            "verso/verso",
-            "verso/verso.sh"
+            "zenverso/fonts/Literata-Regular.ttf",
+            "zenverso/fonts/licences/OFL.txt",
+            "zenverso/installed.json",
+            "zenverso/update/hand-install",
+            "zenverso/update/release/0.3.0/latest.json",
+            "zenverso/verso",
+            "zenverso/verso.sh"
         ]
     );
     // The manifest is the unsigned latest.json, and only the zip carries it.
     let mut manifest = Vec::new();
-    zip.by_name("verso/update/release/0.3.0/latest.json").unwrap().read_to_end(&mut manifest).unwrap();
+    zip.by_name("zenverso/update/release/0.3.0/latest.json").unwrap().read_to_end(&mut manifest).unwrap();
     assert_eq!(manifest, fs::read(out.join("latest.json")).unwrap());
-    let kpkg = fs::read(out.join("verso-0.3.0.kpkg")).unwrap();
+    let kpkg = fs::read(out.join("zenverso-0.3.0.kpkg")).unwrap();
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(kpkg.as_slice()));
     assert!(tar.entries().unwrap().all(|e| !e.unwrap().path().unwrap().to_str().unwrap().contains("update/release")));
     assert_eq!(zip.by_name("documents/Verso.sh").unwrap().unix_mode().unwrap() & 0o777, 0o755);
-    assert_eq!(zip.by_name("verso/verso").unwrap().unix_mode().unwrap() & 0o777, 0o755);
-    assert_eq!(zip.by_name("verso/installed.json").unwrap().unix_mode().unwrap() & 0o777, 0o644);
+    assert_eq!(zip.by_name("zenverso/verso").unwrap().unix_mode().unwrap() & 0o777, 0o755);
+    assert_eq!(zip.by_name("zenverso/installed.json").unwrap().unix_mode().unwrap() & 0o777, 0o644);
     let mut json = Vec::new();
     zip.by_name(INSTALLED_PATH).unwrap().read_to_end(&mut json).unwrap();
     let installed = Installed::parse(&json).unwrap();
@@ -196,26 +196,26 @@ fn kobo_release_names_its_archives_and_installs_under_adds() {
         zip: ZipLayout::Kobo { root_files: &root_files },
     })
     .unwrap();
-    assert!(!out.join("verso-0.3.0.zip").exists());
+    assert!(!out.join("zenverso-0.3.0.zip").exists());
     // Kobo archives are named apart from the Kindle's, which share a GitHub Release.
     for c in &manifest.components {
         assert_eq!(c.archive.url, format!("kobo-{}-0.3.0.tar.gz", c.id));
         assert!(out.join(&c.archive.url).is_file(), "{}", c.archive.url);
     }
-    let mut zip = zip::ZipArchive::new(fs::File::open(out.join("verso-0.3.0-kobo.zip")).unwrap()).unwrap();
+    let mut zip = zip::ZipArchive::new(fs::File::open(out.join("zenverso-0.3.0-kobo.zip")).unwrap()).unwrap();
     let names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
     assert!(names.iter().all(|n| n == "Verso.png" || n.starts_with(".adds/")), "{names:?}");
     for name in [
-        ".adds/verso/verso",
+        ".adds/zenverso/verso",
         ".adds/documents/Verso.sh",
-        ".adds/verso/installed.json",
-        ".adds/verso/update/hand-install",
-        ".adds/verso/update/release/0.3.0/latest.json",
+        ".adds/zenverso/installed.json",
+        ".adds/zenverso/update/hand-install",
+        ".adds/zenverso/update/release/0.3.0/latest.json",
     ] {
         assert!(names.iter().any(|n| n == name), "{name} missing from {names:?}");
     }
     assert_eq!(zip.by_name("Verso.png").unwrap().unix_mode().unwrap() & 0o777, 0o644);
-    assert_eq!(zip.by_name(".adds/verso/verso").unwrap().unix_mode().unwrap() & 0o777, 0o755);
+    assert_eq!(zip.by_name(".adds/zenverso/verso").unwrap().unix_mode().unwrap() & 0o777, 0o755);
 }
 
 #[test]
@@ -225,7 +225,7 @@ fn kpkg_matches_kpm_v2_schema_and_pre_release_version() {
     let out = tmp.path().join("out");
     let m = pack(&stage_dir, &out);
 
-    let kpkg_bytes = fs::read(out.join("verso-0.3.0.kpkg")).unwrap();
+    let kpkg_bytes = fs::read(out.join("zenverso-0.3.0.kpkg")).unwrap();
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(kpkg_bytes.as_slice()));
     let mut entries: Vec<(String, u32, Vec<u8>)> = Vec::new();
     for entry in tar.entries().unwrap() {
@@ -263,7 +263,7 @@ fn kpkg_matches_kpm_v2_schema_and_pre_release_version() {
     assert_eq!(
         package["artifacts"],
         serde_json::json!([{
-            "url": "verso-0.3.0.kpkg",
+            "url": "zenverso-0.3.0.kpkg",
             "version": kpm_manifest["version"],
             "dependencies": [],
             "supported_platforms": kpm_manifest["supported_platforms"],
@@ -280,18 +280,18 @@ fn kpkg_matches_kpm_v2_schema_and_pre_release_version() {
         listed,
         [
             "documents/Verso.sh",
-            "verso/fonts/Literata-Regular.ttf",
-            "verso/fonts/licences/OFL.txt",
-            "verso/installed.json",
-            "verso/update/hand-install",
-            "verso/verso",
-            "verso/verso.sh",
+            "zenverso/fonts/Literata-Regular.ttf",
+            "zenverso/fonts/licences/OFL.txt",
+            "zenverso/installed.json",
+            "zenverso/update/hand-install",
+            "zenverso/verso",
+            "zenverso/verso.sh",
         ]
     );
     assert_eq!(by_path("payload/documents/Verso.sh").1, MODE_EXEC);
-    assert_eq!(by_path("payload/verso/verso").1, MODE_EXEC);
-    assert_eq!(by_path("payload/verso/installed.json").1, MODE_FILE);
-    let installed = Installed::parse(&by_path("payload/verso/installed.json").2).unwrap();
+    assert_eq!(by_path("payload/zenverso/verso").1, MODE_EXEC);
+    assert_eq!(by_path("payload/zenverso/installed.json").1, MODE_FILE);
+    let installed = Installed::parse(&by_path("payload/zenverso/installed.json").2).unwrap();
     assert!(!installed.dev);
     assert_eq!(installed.version, m.version);
 
@@ -299,7 +299,7 @@ fn kpkg_matches_kpm_v2_schema_and_pre_release_version() {
     let unpacked = tmp.path().join("unpacked");
     tar::Archive::new(flate2::read::GzDecoder::new(kpkg_bytes.as_slice())).unpack(&unpacked).unwrap();
     let root = tmp.path().join("kindle-root");
-    write(&root.join("verso/data/settings.json"), b"user", 0o644);
+    write(&root.join("zenverso/data/settings.json"), b"user", 0o644);
     let status = std::process::Command::new("/bin/sh")
         .arg(unpacked.join("install.sh"))
         .current_dir(&unpacked)
@@ -307,10 +307,10 @@ fn kpkg_matches_kpm_v2_schema_and_pre_release_version() {
         .status()
         .unwrap();
     assert!(status.success(), "install.sh from unpacked .kpkg failed");
-    assert_eq!(fs::read(root.join("verso/data/settings.json")).unwrap(), b"user");
+    assert_eq!(fs::read(root.join("zenverso/data/settings.json")).unwrap(), b"user");
     assert!(root.join("documents/Verso.sh").is_file());
-    assert!(root.join("verso/installed.json").is_file());
-    assert!(root.join("verso/update/hand-install").is_file());
+    assert!(root.join("zenverso/installed.json").is_file());
+    assert!(root.join("zenverso/update/hand-install").is_file());
 
     // Pre-release versions encode [major, minor, patch] in KPM's manifest.json
     // while keeping the full pre-release version inside installed.json.
@@ -327,7 +327,7 @@ fn kpkg_matches_kpm_v2_schema_and_pre_release_version() {
         zip: ZipLayout::Kindle,
     })
     .unwrap();
-    let pre_bytes = fs::read(pre_out.join("verso-0.1.0-beta.3.kpkg")).unwrap();
+    let pre_bytes = fs::read(pre_out.join("zenverso-0.1.0-beta.3.kpkg")).unwrap();
     // A beta's KPM version would be the release's, so it has no repository.
     assert!(!pre_out.join("kpm.json").exists());
     let mut pre_tar = tar::Archive::new(flate2::read::GzDecoder::new(pre_bytes.as_slice()));
@@ -340,7 +340,7 @@ fn kpkg_matches_kpm_v2_schema_and_pre_release_version() {
         entry.read_to_end(&mut data).unwrap();
         if path == "manifest.json" {
             pre_manifest = Some(serde_json::from_slice::<serde_json::Value>(&data).unwrap());
-        } else if path == "payload/verso/installed.json" {
+        } else if path == "payload/zenverso/installed.json" {
             pre_installed = Some(Installed::parse(&data).unwrap());
         }
     }
@@ -549,8 +549,8 @@ fn packed(root: &Path, platform: Platform) -> PathBuf {
 
 fn zip_of(out: &Path, platform: Platform) -> PathBuf {
     out.join(match platform {
-        Platform::Kindle => "verso-0.3.0.zip",
-        Platform::Kobo => "verso-0.3.0-kobo.zip",
+        Platform::Kindle => "zenverso-0.3.0.zip",
+        Platform::Kobo => "zenverso-0.3.0-kobo.zip",
     })
 }
 
@@ -610,7 +610,7 @@ fn embedding_appends_the_signature_and_keeps_the_entries() {
         }
         let prefix = if platform == Platform::Kobo { ".adds/" } else { "" };
         let mut embedded = String::new();
-        new.by_name(&format!("{prefix}verso/update/release/0.3.0/latest.json.minisig"))
+        new.by_name(&format!("{prefix}zenverso/update/release/0.3.0/latest.json.minisig"))
             .unwrap()
             .read_to_string(&mut embedded)
             .unwrap();
@@ -653,17 +653,17 @@ fn embedding_refuses_other_manifests_and_bad_signatures() {
     assert_eq!(fs::read(&zip_path).unwrap(), before);
     // A zip whose manifest sits under another version's folder.
     let mut zip = zip::ZipWriter::new(fs::File::create(&zip_path).unwrap());
-    zip.start_file("verso/update/release/0.2.0/latest.json", zip::write::SimpleFileOptions::default()).unwrap();
+    zip.start_file("zenverso/update/release/0.2.0/latest.json", zip::write::SimpleFileOptions::default()).unwrap();
     zip.write_all(&fs::read(out.join("latest.json")).unwrap()).unwrap();
     zip.finish().unwrap();
-    assert!(embed(&[&public], Platform::Kindle).contains("holds no verso/update/release/0.3.0/latest.json"));
+    assert!(embed(&[&public], Platform::Kindle).contains("holds no zenverso/update/release/0.3.0/latest.json"));
 }
 
 #[test]
 fn pack_refuses_a_component_under_the_release_folder() {
     // The folder, below it, a case variant (the Kindle's FAT folds case), and
     // a file named like the folder.
-    for install in ["verso/update/release/0.3.0", "verso/update/release", "verso/update/Release", "verso/update"] {
+    for install in ["zenverso/update/release/0.3.0", "zenverso/update/release", "zenverso/update/Release", "zenverso/update"] {
         let tmp = TempDir::new().unwrap();
         let stage = stage(tmp.path());
         write(&stage.join("extra/release"), b"x", 0o644);
@@ -680,14 +680,14 @@ fn pack_refuses_a_component_under_the_release_folder() {
             zip: ZipLayout::Kindle,
         })
         .unwrap_err();
-        assert!(format!("{err:#}").contains("verso/update/release/"), "{install}: {err:#}");
+        assert!(format!("{err:#}").contains("zenverso/update/release/"), "{install}: {err:#}");
     }
 }
 
 /// A zip with the fixture's manifest where `pack` puts it.
 fn zip_with_manifest(path: &Path) {
     let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
-    zip.start_file("verso/update/release/0.3.0/latest.json", zip::write::SimpleFileOptions::default()).unwrap();
+    zip.start_file("zenverso/update/release/0.3.0/latest.json", zip::write::SimpleFileOptions::default()).unwrap();
     zip.write_all(&fs::read("testdata/latest.json").unwrap()).unwrap();
     zip.finish().unwrap();
 }
@@ -709,9 +709,9 @@ fn verify_release_checks_signature_then_archives_then_zip() {
     copy("fonts-0.3.0.tar.gz");
     // Extra artifacts like the .kpkg alongside the signed manifest must not
     // break release verification.
-    fs::write(dir.join("verso-0.3.0.kpkg"), b"kpkg").unwrap();
-    assert!(err_of(&[&key]).contains("verso-0.3.0.zip"));
-    zip_with_manifest(&dir.join("verso-0.3.0.zip"));
+    fs::write(dir.join("zenverso-0.3.0.kpkg"), b"kpkg").unwrap();
+    assert!(err_of(&[&key]).contains("zenverso-0.3.0.zip"));
+    zip_with_manifest(&dir.join("zenverso-0.3.0.zip"));
     assert!(err_of(&[&key]).contains("no signature"));
     assert!(release::embed_signature(dir, &[&key], Platform::Kindle).unwrap());
     let m = release::verify_release(dir, &[&key], Platform::Kindle).unwrap();
@@ -724,13 +724,13 @@ fn verify_release_checks_signature_then_archives_then_zip() {
     assert!(err_of(&[&key]).contains("no signature equal"));
     fs::write(dir.join("latest.json.minisig"), &signature).unwrap();
     // A manifest entry past the read bound is refused, not read whole.
-    let good_zip = fs::read(dir.join("verso-0.3.0.zip")).unwrap();
-    let mut zip = zip::ZipWriter::new(fs::File::create(dir.join("verso-0.3.0.zip")).unwrap());
-    zip.start_file("verso/update/release/0.3.0/latest.json", zip::write::SimpleFileOptions::default()).unwrap();
+    let good_zip = fs::read(dir.join("zenverso-0.3.0.zip")).unwrap();
+    let mut zip = zip::ZipWriter::new(fs::File::create(dir.join("zenverso-0.3.0.zip")).unwrap());
+    zip.start_file("zenverso/update/release/0.3.0/latest.json", zip::write::SimpleFileOptions::default()).unwrap();
     zip.write_all(&vec![b' '; (4 << 20) + 1]).unwrap();
     zip.finish().unwrap();
     assert!(err_of(&[&key]).contains("too large"));
-    fs::write(dir.join("verso-0.3.0.zip"), good_zip).unwrap();
+    fs::write(dir.join("zenverso-0.3.0.zip"), good_zip).unwrap();
 
     assert!(err_of(&[include_str!("../testdata/other.pub")]).contains("unknown key"));
     let mut f = fs::OpenOptions::new().append(true).open(dir.join("fonts-0.3.0.tar.gz")).unwrap();

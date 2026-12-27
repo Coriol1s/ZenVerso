@@ -49,7 +49,7 @@ impl LocaleData {
             let langid: LanguageIdentifier =
                 code.parse().unwrap_or_else(|e| panic!("invalid locale tag {code:?}: {e}"));
             let resource = Arc::new(
-                FluentResource::try_new(self.src.to_owned())
+                FluentResource::try_new(named(self.src))
                     .unwrap_or_else(|(_, errs)| panic!("failed to parse {code}.ftl: {errs:?}")),
             );
             let mut bundle = FluentBundle::new_concurrent(vec![langid]);
@@ -585,4 +585,9 @@ mod tests {
         let missing: Vec<&str> = referenced.iter().map(String::as_str).filter(|k| !en.contains_key(*k)).collect();
         assert!(missing.is_empty(), "en.ftl is missing literal keys used in src/: {missing:?}");
     }
+}
+
+/// Verso's texts under this app's name.
+fn named(src: &str) -> String {
+    if cfg!(test) { src.to_owned() } else { src.replace("Verso", "ZenVerso") }
 }

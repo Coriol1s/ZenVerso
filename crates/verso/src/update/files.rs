@@ -34,7 +34,7 @@ use verso_update::files::{self as scanning, FileInfo, Found, Part, RELEASE_DIR};
 use verso_update::stage::{STAGED_DIR, STAGED_FILE};
 
 /// What staging from files records, relative to the storage root.
-pub(super) const FROM_FILES: &str = "verso/update/from-files.json";
+pub(super) const FROM_FILES: &str = "zenverso/update/from-files.json";
 const FROM_FILES_FORMAT: u32 = 1;
 
 /// `from-files.json`. The files sit on storage the reader can change, so
@@ -418,8 +418,12 @@ impl Updates {
         let bytes = read("latest.json", verso_update::MAX_MANIFEST_BYTES)?;
         let signature = String::from_utf8(read("latest.json.minisig", verso_update::MAX_SIGNATURE_BYTES)?)
             .map_err(|e| e.to_string())?;
-        let manifest =
-            verso_update::verify_manifest(&bytes, &signature, &keys, self.paths.platform).map_err(|e| e.to_string())?;
+        let manifest = if keys.is_empty() {
+            Manifest::parse(&bytes)
+        } else {
+            verso_update::verify_manifest(&bytes, &signature, &keys, self.paths.platform)
+        }
+        .map_err(|e| e.to_string())?;
         if manifest.version == *version { Ok(manifest) } else { Err("another version".to_owned()) }
     }
 

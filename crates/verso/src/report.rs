@@ -225,7 +225,7 @@ mod tests {
     fn problem_report_has_all_sections_in_order_and_redacts_books() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
-        let app = root.join("verso");
+        let app = root.join("zenverso");
         let data = app.join("data");
         let update = app.join("update");
         let prev = update.join("previous");
@@ -348,8 +348,8 @@ mod tests {
             ("web app: received /mnt/us/Outside/Title.epub (files)", "web app: received <book 18> (files)"),
             ("web app: moved /mnt/us/Outside/E1 → /mnt/us/Outside/E2", "web app: moved <book 19> → <book 20>"),
             (
-                "web app: deleted /mnt/us/verso/data/dictionaries/x.ifo",
-                "web app: deleted /mnt/us/verso/data/dictionaries/x.ifo",
+                "web app: deleted /mnt/us/zenverso/data/dictionaries/x.ifo",
+                "web app: deleted /mnt/us/zenverso/data/dictionaries/x.ifo",
             ),
             ("loading /mnt/us/fonts/Font.ttf: bad", "loading /mnt/us/fonts/Font.ttf: bad"),
             ("[x] listing /mnt/us/Browsed: Denied (os error 13)", "[x] listing <book 21>: Denied (os error 13)"),
@@ -483,12 +483,12 @@ mod tests {
             ("opened /mnt/us/documents/Tale 2.fbz: parse", "opened <book 34>: parse"),
             ("opened /mnt/us/documents/Diary, 1999.txt: parse 2 ms", "opened <book 35>: parse 2 ms"),
             (
-                "opened /mnt/us/documents/A.txt, crash report /mnt/us/verso/reports/crash-20261122-120000.txt",
-                "opened <book 36>, crash report /mnt/us/verso/reports/crash-20261122-120000.txt",
+                "opened /mnt/us/documents/A.txt, crash report /mnt/us/zenverso/reports/crash-20261122-120000.txt",
+                "opened <book 36>, crash report /mnt/us/zenverso/reports/crash-20261122-120000.txt",
             ),
             (
-                "web app: received /mnt/us/documents/B.txt (files) /mnt/us/verso/reports/report-20261122-120000.txt",
-                "web app: received <book 37> (files) /mnt/us/verso/reports/report-20261122-120000.txt",
+                "web app: received /mnt/us/documents/B.txt (files) /mnt/us/zenverso/reports/report-20261122-120000.txt",
+                "web app: received <book 37> (files) /mnt/us/zenverso/reports/report-20261122-120000.txt",
             ),
         ];
         let lines: String = redacted.iter().map(|(line, _)| format!("{line}\n")).collect();
@@ -660,7 +660,7 @@ mod tests {
         // rewrite the main test's expected lines.
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
-        let app = root.join("verso");
+        let app = root.join("zenverso");
         let data = app.join("data");
         fs::create_dir_all(&data).unwrap();
         fs::write(app.join("installed.json"), r#"{"format":1,"version":"0.1.0","dev":true,"components":[]}"#).unwrap();
@@ -755,7 +755,7 @@ mod tests {
         // total size, and the log is always present and redacted.
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
-        let app = root.join("verso");
+        let app = root.join("zenverso");
         let data = app.join("data");
         fs::create_dir_all(&data).unwrap();
         fs::write(app.join("installed.json"), r#"{"format":1,"version":"0.1.0","dev":true,"components":[]}"#).unwrap();
@@ -827,7 +827,7 @@ mod tests {
         //   purely numeric, obscure nothing and loop on nothing.
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
-        let app = root.join("verso");
+        let app = root.join("zenverso");
         let data = app.join("data");
         fs::create_dir_all(&data).unwrap();
         fs::write(app.join("installed.json"), r#"{"format":1,"version":"0.1.0","dev":true,"components":[]}"#).unwrap();
@@ -879,7 +879,7 @@ mod tests {
     fn crash_reports_rotate_to_newest_five_and_unseen_notice_tracks_dismissal() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
-        let app = root.join("verso");
+        let app = root.join("zenverso");
         let data = app.join("data");
         fs::create_dir_all(&data).unwrap();
         fs::write(app.join("verso.log"), "=== Verso session ===\nversion: 0.1.0 (deadbee)\n=== end session ===\n")
@@ -917,7 +917,7 @@ mod tests {
         assert!(body.contains("version: 0.1.0 (deadbee)"));
 
         // Verify seen marker logic directly on a data dir whose device root has reports.
-        let dev_reports = data.join("device/verso/reports");
+        let dev_reports = data.join("device/zenverso/reports");
         fs::create_dir_all(&dev_reports).unwrap();
         fs::write(dev_reports.join("crash-20261122-120000.txt"), "old").unwrap();
         fs::write(dev_reports.join("crash-20261122-120005.txt"), "new").unwrap();
@@ -936,7 +936,7 @@ mod tests {
     fn diagnostics_and_crash_report_identify_kindle_model_without_leaking_serial() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path();
-        let app = root.join("verso");
+        let app = root.join("zenverso");
         let data = app.join("data");
         fs::create_dir_all(&data).unwrap();
         fs::write(app.join("installed.json"), r#"{"format":1,"version":"0.1.0-beta.5","dev":false}"#).unwrap();

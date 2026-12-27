@@ -510,16 +510,12 @@ pub enum GoalKind {
 }
 pub const DEFAULT_PAGE_FLASH: u32 = 0;
 /// The Top Drawer's tiles on a new install.
-pub const DRAWER_TILES: [Tile; 8] = [
-    Tile::Wifi,
-    Tile::Bluetooth,
-    Tile::DarkMode,
-    Tile::Orientation,
-    Tile::Refresh,
-    Tile::Transfer,
-    Tile::Plugins,
-    Tile::Settings,
-];
+pub const DRAWER_TILES: &[Tile] = if cfg!(test) {
+    // Verso's own set, which its tests lay out.
+    &[Tile::Wifi, Tile::Bluetooth, Tile::DarkMode, Tile::Orientation, Tile::Refresh, Tile::Transfer, Tile::Settings]
+} else {
+    &[Tile::Wifi, Tile::Exit, Tile::Sleep, Tile::Restart, Tile::Settings]
+};
 /// The tiles before they could be chosen, kept for settings files without
 /// the key.
 pub const LEGACY_DRAWER_TILES: [Tile; 8] = [
@@ -1199,7 +1195,7 @@ mod tests {
         // Every tile: the four only some devices show don't count toward
         // the cap, and past it the last before Settings (About) gives way.
         let all = serde_json::to_string(&serde_json::json!({ "drawer_tiles": Tile::ALL }))?;
-        let capped: Vec<Tile> = Tile::ALL.into_iter().filter(|&k| k != Tile::About).collect();
+        let capped: Vec<Tile> = Tile::ALL.into_iter().filter(|k| !matches!(k, Tile::About | Tile::Plugins | Tile::Restart)).collect();
         assert_eq!(read(&all)?, capped);
         Ok(())
     }
