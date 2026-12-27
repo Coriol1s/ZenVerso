@@ -399,6 +399,17 @@ impl App {
                 let screen = Box::new(crate::screens::transfer::TransferScreen::new(&self.theme, bounds, store, waker));
                 self.apply(crate::screens::Action::Push(screen));
             }
+            event @ (DrawerEvent::Plugins | DrawerEvent::Launcher) => {
+                self.drop_drawer();
+                let Some(services) = &self.services else { return };
+                let (store, waker) = (services.store.clone(), services.waker.clone());
+                use crate::screens::zen::{launcher::Launcher, plugins::Plugins};
+                let screen: Box<dyn crate::screens::Screen> = match event {
+                    DrawerEvent::Plugins => Box::new(Plugins::new(&self.theme, bounds, store, waker)),
+                    _ => Box::new(Launcher::new(&self.theme, bounds, store, waker)),
+                };
+                self.apply(crate::screens::Action::Push(screen));
+            }
             DrawerEvent::Calibre => {
                 self.drop_drawer();
                 let Some(services) = &self.services else { return };

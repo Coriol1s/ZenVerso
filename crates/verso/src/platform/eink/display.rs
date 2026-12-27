@@ -899,7 +899,7 @@ impl Display {
 /// up for a few seconds before the device's home screen comes back.
 pub fn print_refusal(fd: i32, reason: &str) {
     let device = crate::platform::device_name();
-    let reports = if cfg!(feature = "kobo") { ".adds/verso/reports" } else { "verso/reports" };
+    let reports = if cfg!(feature = "kobo") { ".adds/verso/reports" } else { "zenverso/reports" };
     let lines = [
         format!("Verso can't run on this {device} yet:"),
         reason.to_owned(),

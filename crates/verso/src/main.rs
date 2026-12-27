@@ -65,6 +65,7 @@ mod touch_timeline;
 mod transfer;
 mod ui;
 mod update;
+mod zen;
 
 use std::time::{Duration, Instant};
 
@@ -323,7 +324,8 @@ fn unsupported(e: anyhow::Error) -> Result<i32> {
 /// Runs Verso; the exit code for the launcher (0, or one a screen asked for).
 fn run() -> Result<i32> {
     if std::env::var("VERSO_SEARCH_BENCH").as_deref() == Ok("1") {
-        let store = store::Store::new();
+        zen::backup::apply_pending(&platform::storage::paths().data);
+    let store = store::Store::new();
         let ranks = store.opened().unwrap_or_default().ranks();
         println!("{}", library::search::benchmark(&store.library(), &ranks));
         return Ok(0);
@@ -370,6 +372,8 @@ fn run() -> Result<i32> {
         Err(e) => return unsupported(e),
     };
     let platform_us = started.elapsed().as_micros();
+    // A restored backup or an imported setup goes in before anything reads it.
+    zen::backup::apply_pending(&store::Store::new().root());
     // One Store for every screen, so they share preferences and the dictionary service.
     let store = store::Store::new();
     store.replace_old_fonts(|| document::Paths::for_device().font_dirs);
@@ -481,6 +485,10 @@ fn run() -> Result<i32> {
         ));
     }
     let home = matches!(opts.screen.as_deref(), None | Some("home"));
+    // The whole device is scanned, so there is nothing to ask at the first start.
+    if home && screens::setup::due(&store.settings()) {
+        let _ = store.update_settings(|s| s.setup_done = true);
+    }
     let setup = home && screens::setup::due(&store.settings());
     // After an update, what's new in it, once; not over first-time setup.
     if let Some(news) = store.updates().whats_new() {

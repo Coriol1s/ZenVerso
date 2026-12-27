@@ -14,7 +14,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 OUT=target/kindle-ssh
-APP_DIR=/mnt/us/verso
+APP_DIR=/mnt/us/zenverso
 case "${1:-}" in
     "") ;;
     --kobo) OUT=target/kobo-ssh; APP_DIR=/mnt/onboard/.adds/verso ;;

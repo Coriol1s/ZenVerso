@@ -25,11 +25,15 @@ pub enum BookFormat {
     Fb2,
     /// Plain text (`.txt`).
     Text,
+    /// Other documents crengine lays out: MOBI, Word, HTML and the like.
+    Document,
+    /// Formats that open in the KOReader panel.
+    External,
 }
 
 /// Extensions and their formats, longest first so `fb2.zip` wins over a bare
 /// `zip` (which is never a book).
-const EXTENSIONS: [(&str, BookFormat); 10] = [
+const EXTENSIONS: [(&str, BookFormat); 26] = [
     ("fb2.zip", BookFormat::Fb2),
     ("markdown", BookFormat::Markdown),
     ("epub", BookFormat::Epub),
@@ -40,6 +44,22 @@ const EXTENSIONS: [(&str, BookFormat); 10] = [
     ("fb2", BookFormat::Fb2),
     ("fbz", BookFormat::Fb2),
     ("txt", BookFormat::Text),
+    ("mobi", BookFormat::Document),
+    ("azw", BookFormat::Document),
+    ("prc", BookFormat::Document),
+    ("docx", BookFormat::Document),
+    ("doc", BookFormat::Document),
+    ("rtf", BookFormat::Document),
+    ("odt", BookFormat::Document),
+    ("html", BookFormat::Document),
+    ("htm", BookFormat::Document),
+    ("chm", BookFormat::Document),
+    ("fb3", BookFormat::Document),
+    ("cbr", BookFormat::External),
+    ("cb7", BookFormat::External),
+    ("djvu", BookFormat::External),
+    ("djv", BookFormat::External),
+    ("xps", BookFormat::External),
 ];
 
 /// The book extension `name` ends with (in its own spelling, without the
@@ -110,6 +130,8 @@ impl BookFormat {
             Self::Comic => "cbz",
             Self::Fb2 => "fb2",
             Self::Text => "txt",
+            Self::Document => "mobi",
+            Self::External => "cbr",
         }
     }
 
@@ -122,6 +144,8 @@ impl BookFormat {
             Self::Comic => "CBZ",
             Self::Fb2 => "FB2",
             Self::Text => "TXT",
+            Self::Document => "DOC",
+            Self::External => "KO",
         }
     }
 
@@ -131,7 +155,17 @@ impl BookFormat {
         let Some((ext, format)) = matched(path.file_name()?.to_str()?) else {
             return is_store_book(path).then(|| Self::Epub.name());
         };
-        Some(if format == Self::Comic && ext.eq_ignore_ascii_case("cbt") { "CBT" } else { format.name() })
+        Some(match (format, ext.to_ascii_lowercase().as_str()) {
+            (Self::Comic, "cbt") => "CBT",
+            (Self::Document | Self::External, ext) => {
+                const LABELS: [&str; 16] = [
+                    "MOBI", "AZW", "PRC", "DOCX", "DOC", "RTF", "ODT", "HTML", "HTM", "CHM", "FB3", "CBR", "CB7", "DJVU",
+                    "DJV", "XPS",
+                ];
+                LABELS.into_iter().find(|l| l.eq_ignore_ascii_case(ext)).unwrap_or_else(|| format.name())
+            }
+            _ => format.name(),
+        })
     }
 
     /// All recognized extensions (lowercase, without leading dot).
@@ -147,6 +181,11 @@ impl BookFormat {
             Some(Self::Text) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 text.names(&name) && size().is_none_or(|size| text.size(size))
+            }
+            // Web pages follow the text files' rule: most are not books.
+            Some(Self::Document) if path.extension().is_some_and(|e| e.to_string_lossy().to_lowercase().starts_with("htm")) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                text.names(&name) && size().or_else(|| path.metadata().ok().map(|m| m.len())).is_none_or(|s| text.size(s))
             }
             Some(_) => true,
             None => false,

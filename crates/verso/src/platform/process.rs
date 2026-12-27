@@ -70,7 +70,7 @@ pub fn alive(pid: i32) -> bool {
 
 /// Where an update (`update/previous/`) and deploy.sh (`update/deploy-old/`)
 /// move replaced files.
-const UPDATE_DIR: &str = "/mnt/us/verso/update/";
+const UPDATE_DIR: &str = "/mnt/us/zenverso/update/";
 
 /// Whether `pid` runs an older copy of `binary`: the file was replaced
 /// since it started, or an update or deploy.sh moved it aside into `update/`.

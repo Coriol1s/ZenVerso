@@ -35,7 +35,7 @@ pub fn shown_tiles(saved: &[Tile], support: TileSupport) -> Vec<Tile> {
 
 impl Tile {
     /// Every tile, in the order the Top Drawer editor lists those not shown.
-    pub const ALL: [Tile; 17] = [
+    pub const ALL: [Tile; 19] = [
         Tile::Wifi,
         Tile::Bluetooth,
         Tile::Ssh,
@@ -48,6 +48,8 @@ impl Tile {
         Tile::Screenshot,
         Tile::Transfer,
         Tile::Calibre,
+        Tile::Plugins,
+        Tile::Launcher,
         Tile::Sleep,
         Tile::Exit,
         Tile::Report,
@@ -66,6 +68,8 @@ impl Tile {
             Tile::Refresh => l10n.t("tile-refresh"),
             Tile::Transfer => l10n.t("tile-transfer"),
             Tile::Calibre => l10n.t("tile-calibre"),
+            Tile::Plugins => "Plugins".into(),
+            Tile::Launcher => "Launcher".into(),
             Tile::Settings => l10n.t("tile-settings"),
             Tile::Sleep => l10n.t("tile-sleep"),
             Tile::Exit => l10n.t("tile-exit"),
@@ -92,6 +96,7 @@ impl Tile {
             Tile::SwapPageButtons => Some(PageId::Reading),
             Tile::Sync => Some(PageId::ProgressSync),
             // Bluetooth pairs in Amazon's Settings, which Verso doesn't open.
+            Tile::Plugins | Tile::Launcher => None,
             Tile::Bluetooth | Tile::Screenshot | Tile::Report | Tile::About | Tile::Exit | Tile::Settings => None,
         }
     }
@@ -107,6 +112,8 @@ impl Tile {
             Tile::Refresh => Icon::Refresh,
             Tile::Transfer => Icon::Transfer,
             Tile::Calibre => Icon::Library,
+            Tile::Plugins => Icon::Plug,
+            Tile::Launcher => Icon::Launcher,
             Tile::Settings => Icon::Settings,
             Tile::Sleep => Icon::Power,
             Tile::Exit => Icon::Exit,

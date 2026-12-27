@@ -30,7 +30,7 @@ export PATH
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="${VERSO_STORAGE_ROOT:-/mnt/us}"
-APP_DIR="${ROOT}/verso"
+APP_DIR="${ROOT}/zenverso"
 DATA_DIR="${VERSO_DATA:-${APP_DIR}/data}"
 REPORTS_DIR="${APP_DIR}/reports"
 UPDATE_DIR="${APP_DIR}/update"
@@ -748,7 +748,7 @@ redact_stream() {
         if (find_path(s, wide)) s = substr(s, 1, at - 1)
         # Files in the verso folder (crash-*.txt, report-*.txt) are not books: a path ends before them.
         for (i = 1; i <= n_storage; i++) {
-            pos = index(s, storage[i] "/verso/")
+            pos = index(s, storage[i] "/zenverso/")
             if (pos > 0) s = substr(s, 1, pos - 1)
         }
         # The last book extension (.fb2.zip as .fb2), with what extends it (.zip, .part) unless it is a folder.

@@ -184,8 +184,10 @@ pub(crate) fn kobo(onboard: &Path) -> DevicePaths {
 
 /// The Kindle's own and its apps' folders in `/mnt/us`.
 #[cfg(not(feature = "kobo"))]
-const KINDLE_APP_FOLDERS: [&str; 12] = [
+const KINDLE_APP_FOLDERS: [&str; 14] = [
     "system",
+    "zenverso",
+    "zenverso-backups",
     "extensions",
     "koreader",
     "verso",
@@ -207,24 +209,25 @@ fn device() -> DevicePaths {
         storage: Some(us.into()),
         storage_alias: Some("/mnt/base-us".into()),
         install_root: (!cfg!(test)).then(|| us.into()),
-        library_folders: vec![us.join("documents")],
+        // Every book on the device; the scan skips the app folders below.
+        library_folders: vec![us.into()],
         app_folders: &KINDLE_APP_FOLDERS,
         browse_root: us.into(),
         browse_start: us.into(),
-        data: us.join("verso/data"),
-        wordforms: us.join("verso/wordforms"),
-        dictionary_downloads: us.join("verso/dictionaries"),
-        engine_data: us.join("verso/data/cre"),
-        cache: us.join("verso/cache"),
-        font_dirs: vec![us.join("verso/fonts"), "/usr/java/lib/fonts".into(), us.join("fonts")],
-        font_packs: Some(us.join("verso/fonts")),
+        data: us.join("zenverso/data"),
+        wordforms: us.join("zenverso/wordforms"),
+        dictionary_downloads: us.join("zenverso/dictionaries"),
+        engine_data: us.join("zenverso/data/cre"),
+        cache: us.join("zenverso/cache"),
+        font_dirs: vec![us.join("zenverso/fonts"), "/usr/java/lib/fonts".into(), us.join("fonts")],
+        font_packs: Some(us.join("zenverso/fonts")),
         system_fonts: Some("/usr/java/lib/fonts".into()),
-        script_fonts: Some(us.join("verso/fonts/scripts")),
+        script_fonts: Some(us.join("zenverso/fonts/scripts")),
         koreader: Some(us.join("koreader")),
         store_books: None,
         temp: "/tmp".into(),
-        sleep: us.join("verso/sleep"),
-        sleep_cache: us.join("verso/cache/sleep"),
+        sleep: us.join("zenverso/sleep"),
+        sleep_cache: us.join("zenverso/cache/sleep"),
     }
 }
 
@@ -241,7 +244,7 @@ fn device() -> DevicePaths {
         .map(PathBuf::from)
         .unwrap_or_else(|| home.clone().unwrap_or_default().join(".local/share"));
     DevicePaths {
-        library_folders: vec![storage.as_ref().map_or_else(|| repo.join("testbooks"), |s| s.join("documents"))],
+        library_folders: vec![storage.clone().unwrap_or_else(|| repo.join("testbooks"))],
         storage,
         storage_alias: None,
         install_root: None,

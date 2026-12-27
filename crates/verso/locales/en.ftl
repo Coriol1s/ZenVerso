@@ -3024,5 +3024,6 @@ library-title = Library
 library-unpinned = Unpinned from Home
 library-updated = Library updated
 library-view-label = View
+library-view-spines = Spines
 library-view-list = List
 library-view-tiles = Tiles

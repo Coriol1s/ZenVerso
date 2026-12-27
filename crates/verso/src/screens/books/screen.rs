@@ -304,6 +304,10 @@ impl Screen for Books {
                 self.draw_row(cx, i, cell, row_status);
                 continue;
             }
+            if self.spines() {
+                self.draw_spine(cx, i, cell);
+                continue;
+            }
             if let Some(path) = self.folders.get(i) {
                 let folder = &self.collections.folders[path];
                 let name = folder_name(path, cx.l10n);
@@ -460,8 +464,10 @@ impl Screen for Books {
             }
         }
         if self.is_home() {
+            self.draw_widgets(cx);
             self.draw_home_footer(cx);
         }
+        self.draw_tabs(cx);
         if let Some(search) = &self.search {
             search.keyboard.draw(cx);
         }
@@ -587,12 +593,21 @@ impl Screen for Books {
         )
     }
     fn has_pending_work(&self) -> bool {
+        if self.zen_import_due() || self.external.is_some() {
+            return true;
+        }
         self.reader.is_none()
             && self.pending_deletes.is_empty()
             && self.pending_marks.is_empty()
             && matches!(&self.overlay, Some(Overlay::Confirm(c)) if c.working)
     }
     fn run_pending_work(&mut self, cx: &mut EventCx) -> Action {
+        if let Some(book) = self.external.take() {
+            return self.open_external(&book, cx);
+        }
+        if self.zen_import_due() {
+            return self.offer_import(cx);
+        }
         if !self.pending_deletes.is_empty() || !self.pending_marks.is_empty() {
             return Action::None;
         }
@@ -619,7 +634,7 @@ impl Screen for Books {
         }
         let scanning_dots = self.showing_finding_notice().then(|| self.scanning_dots.deadline()).flatten();
         let debounce = self.search.as_ref().and_then(|s| s.debounce_at);
-        [debounce, self.prelayout_at(), self.warm_at(), scanning_dots, self.count_held_until]
+        [debounce, self.prelayout_at(), self.warm_at(), scanning_dots, self.count_held_until, self.clock_deadline()]
             .into_iter()
             .flatten()
             .min()
@@ -637,6 +652,7 @@ impl Screen for Books {
         if let Some(reader) = &mut self.reader {
             return reader.on_tick(cx);
         }
+        self.clock_tick(cx);
         if self.search.as_ref().and_then(|s| s.debounce_at).is_some_and(|at| cx.now >= at) {
             self.apply_search(cx);
         }
@@ -682,6 +698,10 @@ impl Screen for Books {
         if let Some(reader) = &mut self.reader {
             reader.top_drawer_opened();
         }
+        // What a plugin opened from the drawer works on.
+        crate::zen::host::set_open(self.reader.as_ref().zip(self.reader_path.as_ref()).map(|(reader, path)| {
+            crate::zen::host::OpenBook { path: path.clone(), id: reader.book_id().to_owned(), place: reader.place() }
+        }));
     }
     /// Back from Settings or Wi-Fi transfer: take in the KOReader import's
     /// states, and leave a book whose file the transfer deleted.
@@ -696,8 +716,14 @@ impl Screen for Books {
         // A synopsis read that finished while Settings was up lands here.
         self.take_synopsis(cx);
         self.take_deletes(cx);
+        self.zen_returned(cx);
+        if crate::zen::sources::take_arrived() {
+            self.library.rescan();
+            (self.scanning, self.working) = (true, true);
+        }
         let Some(reader) = &mut self.reader else { return };
         if self.reader_path.as_ref().is_none_or(|path| path.exists()) {
+            reader.follow_koreader(cx);
             reader.on_return(cx);
             return;
         }
@@ -709,6 +735,7 @@ impl Screen for Books {
         cx.toast(cx.l10n.t("library-open-book-removed"), None);
     }
     fn on_background(&mut self, cx: &mut EventCx) {
+        self.zen_background(cx);
         if let Some(e) = self.navigation_writer.errors().last() {
             self.navigation_failed(e);
         }
@@ -878,6 +905,7 @@ impl Screen for Books {
     fn on_wake(&mut self, now: std::time::Instant) {
         // Waking is usually for reading: wait for the idle delay again.
         self.last_input = now;
+        self.zen_woke();
         // A library folder that went missing may be back (a computer
         // restored it, or the storage is ready now).
         if !self.missing_roots.is_empty() {

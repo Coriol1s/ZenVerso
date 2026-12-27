@@ -596,6 +596,7 @@ pub fn sniff(format: BookFormat, name: &str, first: &[u8]) -> Result<(), Error> 
                 return Err(Error::Invalid("This file isn't a valid FB2 book. Use the Files tab for other files."));
             }
         }
+        BookFormat::Document | BookFormat::External => {}
         BookFormat::Text => {
             // UTF-16 holds NUL bytes; anything else with one isn't text.
             let utf16 = first.starts_with(&[0xFF, 0xFE]) || first.starts_with(&[0xFE, 0xFF]);
@@ -660,7 +661,7 @@ pub fn header_bytes(format: BookFormat, name: &str) -> usize {
         BookFormat::Comic => ZIP_HEADER.len(),
         BookFormat::Fb2 if is_zipped_fb2(name) => ZIP_HEADER.len(),
         BookFormat::Fb2 => FB2_HEADER_WITHIN,
-        BookFormat::Markdown | BookFormat::Text => 1,
+        BookFormat::Markdown | BookFormat::Text | BookFormat::Document | BookFormat::External => 1,
     }
 }
 
@@ -674,6 +675,7 @@ pub fn read_book_metadata(path: &Path, format: BookFormat) -> Result<Metadata, E
         BookFormat::Pdf => (super::pdf::read_metadata(path), "Not a valid PDF"),
         BookFormat::Comic => (super::comic::read_metadata(path), "Not a valid comic"),
         BookFormat::Fb2 => (super::fb2::read_metadata(path), "Not a valid FB2 book"),
+        BookFormat::Document | BookFormat::External => (super::other::read_metadata(path), "Not a valid document"),
         BookFormat::Text => (super::text::read_metadata(path), "Not a valid text file"),
         BookFormat::Markdown => (crate::markdown::read_metadata(path), "Not a valid Markdown file"),
     };

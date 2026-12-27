@@ -14,7 +14,7 @@
 # version gets to start and VERSO_REFUSAL_WAIT the 8 s an "unsupported"
 # message stays up.
 
-APP_DIR="${ROOT}/verso"
+APP_DIR="${ROOT}/zenverso"
 LOG="${APP_DIR}/verso.log"
 PIDFILE="${TMP}/verso-launcher.pid"
 LOCKFILE="${TMP}/verso-launcher.lock"

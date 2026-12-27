@@ -22,6 +22,7 @@ pub mod groups;
 pub mod home;
 pub mod intake;
 pub mod language;
+pub mod other;
 pub mod pdf;
 pub mod previews;
 pub mod search;
@@ -155,6 +156,7 @@ pub fn read_metadata(path: &std::path::Path) -> anyhow::Result<Metadata> {
         Some(format::BookFormat::Comic) => comic::read(path),
         Some(format::BookFormat::Fb2) => fb2::read(path),
         Some(format::BookFormat::Text) => text::read(path),
+        Some(format::BookFormat::Document | format::BookFormat::External) => other::read(path),
         None => anyhow::bail!("Unsupported book format: {}", path.display()),
     }
 }
@@ -166,6 +168,7 @@ pub fn read_synopsis(path: &std::path::Path) -> anyhow::Result<Option<String>> {
         Some(format::BookFormat::Markdown) => crate::markdown::synopsis(path),
         Some(format::BookFormat::Fb2) => fb2::synopsis(path),
         Some(format::BookFormat::Pdf | format::BookFormat::Comic | format::BookFormat::Text) => Ok(None),
+        Some(format::BookFormat::Document | format::BookFormat::External) => Ok(None),
         None => anyhow::bail!("Unsupported book format: {}", path.display()),
     }
 }

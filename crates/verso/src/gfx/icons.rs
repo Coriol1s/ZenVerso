@@ -87,11 +87,19 @@ pub enum Icon {
     Camera,
     /// The top bar's Catalogs button (Lucide `library`).
     Library,
+    // ZenOS's own icons, for its tabs.
+    Authors,
+    Series,
+    Tags,
+    Shelves,
+    Launcher,
+    Plug,
+    Stats,
 }
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 59] = [
+    pub const ALL: [Icon; 66] = [
         Icon::ArrowLeft,
         Icon::ChevronLeft,
         Icon::ChevronRight,
@@ -151,10 +159,24 @@ impl Icon {
         Icon::Sync,
         Icon::Camera,
         Icon::Library,
+        Icon::Authors,
+        Icon::Series,
+        Icon::Tags,
+        Icon::Shelves,
+        Icon::Launcher,
+        Icon::Plug,
+        Icon::Stats,
     ];
 
     fn svg(self) -> &'static str {
         match self {
+            Icon::Authors => include_str!("../../../../assets/icons/zen/tab_authors.svg"),
+            Icon::Series => include_str!("../../../../assets/icons/zen/tab_series.svg"),
+            Icon::Tags => include_str!("../../../../assets/icons/zen/tab_tags.svg"),
+            Icon::Shelves => include_str!("../../../../assets/icons/zen/library_shelves.svg"),
+            Icon::Launcher => include_str!("../../../../assets/icons/zen/app_launcher.svg"),
+            Icon::Plug => include_str!("../../../../assets/icons/zen/settings_power_plug.svg"),
+            Icon::Stats => include_str!("../../../../assets/icons/zen/tab_stats.svg"),
             Icon::ArrowLeft => include_str!("../../../../assets/icons/arrow-left.svg"),
             Icon::ChevronLeft => include_str!("../../../../assets/icons/chevron-left.svg"),
             Icon::ChevronRight => include_str!("../../../../assets/icons/chevron-right.svg"),

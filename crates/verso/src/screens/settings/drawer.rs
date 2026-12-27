@@ -42,6 +42,8 @@ fn note(tile: Tile, l10n: L10n) -> String {
         Tile::Refresh => l10n.t("drawer-tile-refresh-note").into_owned(),
         Tile::Transfer => l10n.t("drawer-tile-transfer-note").into_owned(),
         Tile::Calibre => l10n.t("drawer-tile-calibre-note").into_owned(),
+        Tile::Plugins => "KOReader plugins, for the open book too".into(),
+        Tile::Launcher => "Your shortcuts and pinned plugins".into(),
         Tile::Settings => l10n.t("drawer-tile-settings-note").into_owned(),
         Tile::Sleep => l10n.t("drawer-tile-sleep-note").into_owned(),
         Tile::Exit => l10n.fmt("drawer-tile-exit-note", &[("device", crate::platform::device_name().into())]),

@@ -218,6 +218,10 @@ impl Books {
     /// state can't be read: a passing read error must not open it at the
     /// start, whose first presented page would then be saved over its place.
     pub(super) fn open_book(&mut self, book: Book, t: &Theme) -> anyhow::Result<()> {
+        if crate::library::format::BookFormat::from_path(&book.path) == Some(crate::library::format::BookFormat::External) {
+            self.external = Some(book);
+            return Ok(());
+        }
         // Only an unreadable record is an error; one that doesn't parse is
         // set aside (lost either way) and the book opens fresh.
         let saved = self.store.book_state_to_edit(&book.id)?.unwrap_or_default();
@@ -539,6 +543,7 @@ impl Books {
         self.warm_due = true;
         self.warm_seq = self.warm_seq.wrapping_add(1);
         self.last_input = cx.now;
+        self.zen_returned(cx);
         self.reload_home();
         if self.pending_home.as_ref().is_none_or(|summary| !summary.complete) {
             self.library.refresh_home();

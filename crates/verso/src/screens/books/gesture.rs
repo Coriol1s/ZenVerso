@@ -86,6 +86,9 @@ impl Books {
         if self.allows_top_drawer() && self.battery_press.on_gesture(g, self.battery_rect) == Some(PressEvent::Tap) {
             return Action::OpenTopDrawer;
         }
+        if let Some(action) = self.zen_gesture(g, cx) {
+            return action;
+        }
         if self.selection_controls(g, cx) {
             return Action::None;
         }

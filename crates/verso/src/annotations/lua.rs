@@ -30,7 +30,6 @@ struct Parser<'a> {
     nodes: usize,
     cancelled: &'a dyn Fn() -> bool,
 }
-#[cfg(test)]
 pub fn parse(bytes: &[u8]) -> Result<Value> {
     parse_cancellable(bytes, &|| false)
 }

@@ -49,6 +49,7 @@ pub(super) fn library_grid(
             grid.place(area, gap_x, gap_y);
             grid
         }
+        LibraryView::Spines => super::spines::spine_grid(area, count, t),
         LibraryView::List => {
             // One column of 120+ mm rows would waste a landscape screen.
             let cols = if screen.w > screen.h { 2 } else { 1 };

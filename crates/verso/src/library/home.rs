@@ -288,7 +288,7 @@ impl Summary {
         self.books
             .iter()
             .filter(|entry| entry.can_recent() && Some(&entry.book.id) != featured)
-            .take(limit.min(4))
+            .take(limit)
             .collect()
     }
     /// Books to start with, newest first: only while there are no recents.

@@ -175,6 +175,10 @@ impl Books {
         entries.iter().map(|e| e.book.clone()).collect()
     }
     pub(super) fn refresh_home(&mut self, t: &Theme) {
+        if self.zen.is_some() {
+            self.refresh_zen_home(t);
+            return;
+        }
         let width = self.screen.w - 2 * t.margin;
         let landscape = self.screen.w > self.screen.h;
         let narrow = self.screen.w < t.mm(100.0);
@@ -624,6 +628,10 @@ impl Books {
                 let from_file = file.is_some();
                 draw_notice(cx, offer, from_file, self.home_view.notice_rect, self.home_view.notice_press.is_down());
             }
+        }
+        if self.zen.is_some() {
+            self.home_view.drawn = Some(status);
+            return;
         }
         let library = (status.1.as_str(), self.library_card_fallback_with(l10n));
         let pressed = self.home_view.library_card_press.is_down();

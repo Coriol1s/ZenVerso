@@ -141,6 +141,7 @@ pub fn sample(path: &Path) -> Result<String> {
         // Pictures only: the language is the one ComicInfo.xml names, if any.
         Some(BookFormat::Comic) => Ok(String::new()),
         Some(BookFormat::Fb2) => Ok(truncate(super::fb2::sample(path, SAMPLE_LIMIT)?)),
+        Some(BookFormat::Document | BookFormat::External) => Ok(String::new()),
         Some(BookFormat::Text) => Ok(truncate(super::text::sample(path, SAMPLE_LIMIT)?)),
         None => anyhow::bail!("Unsupported book format: {}", path.display()),
     }

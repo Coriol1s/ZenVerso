@@ -510,8 +510,16 @@ pub enum GoalKind {
 }
 pub const DEFAULT_PAGE_FLASH: u32 = 0;
 /// The Top Drawer's tiles on a new install.
-pub const DRAWER_TILES: [Tile; 7] =
-    [Tile::Wifi, Tile::Bluetooth, Tile::DarkMode, Tile::Orientation, Tile::Refresh, Tile::Transfer, Tile::Settings];
+pub const DRAWER_TILES: [Tile; 8] = [
+    Tile::Wifi,
+    Tile::Bluetooth,
+    Tile::DarkMode,
+    Tile::Orientation,
+    Tile::Refresh,
+    Tile::Transfer,
+    Tile::Plugins,
+    Tile::Settings,
+];
 /// The tiles before they could be chosen, kept for settings files without
 /// the key.
 pub const LEGACY_DRAWER_TILES: [Tile; 8] = [
@@ -679,10 +687,12 @@ pub enum LibraryView {
     Tiles,
     /// Rows of text: no covers to decode, and pages turn without a flash.
     List,
+    /// Book spines standing on shelves.
+    Spines,
 }
 impl LibraryView {
     /// In the order the sort menu offers them.
-    pub const ALL: [LibraryView; 2] = [LibraryView::Tiles, LibraryView::List];
+    pub const ALL: [LibraryView; 3] = [LibraryView::Tiles, LibraryView::Spines, LibraryView::List];
 }
 /// How the progress bars under library books are drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

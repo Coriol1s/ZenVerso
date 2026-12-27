@@ -33,12 +33,12 @@ pub enum Unavailable {
 impl Unavailable {
     /// The server binary, in Verso's folder as people see it over USB.
     #[cfg(not(feature = "kobo"))]
-    pub const BINARY: &str = "verso/bin/dropbear";
+    pub const BINARY: &str = "zenverso/bin/dropbear";
     #[cfg(feature = "kobo")]
     pub const BINARY: &str = ".adds/verso/bin/dropbear";
     /// The keys allowed to log in, as people see the file over USB.
     #[cfg(not(feature = "kobo"))]
-    pub const KEYS: &str = "verso/ssh/authorized_keys";
+    pub const KEYS: &str = "zenverso/ssh/authorized_keys";
     #[cfg(feature = "kobo")]
     pub const KEYS: &str = ".adds/verso/ssh/authorized_keys";
 }

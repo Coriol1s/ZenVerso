@@ -108,6 +108,9 @@ pub(super) fn reading_stats(state: &BookState, l10n: L10n) -> Option<String> {
 /// localized name (Collections sorts it by `STORE_BOOKS_NAME`), every other
 /// folder its own.
 pub(super) fn folder_name(path: &std::path::Path, l10n: L10n) -> String {
+    if crate::store::storage_root().as_deref() == Some(path) {
+        return "All folders".into();
+    }
     if files::is_store_books_folder(path) {
         l10n.t("library-store-books-folder").into_owned()
     } else {

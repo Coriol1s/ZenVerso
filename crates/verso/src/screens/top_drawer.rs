@@ -87,6 +87,9 @@ pub enum Tile {
     Transfer,
     /// Connects to calibre as a wireless device.
     Calibre,
+    /// KOReader plugins, over the open book.
+    Plugins,
+    Launcher,
     Settings,
     Sleep,
     Exit,
@@ -167,6 +170,8 @@ pub enum DrawerEvent {
     Transfer,
     /// Open the Calibre screen.
     Calibre,
+    Plugins,
+    Launcher,
     /// Open Settings.
     Settings,
     /// Put the Kindle to sleep, as the power button does.

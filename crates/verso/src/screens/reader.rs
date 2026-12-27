@@ -452,6 +452,20 @@ enum Overlay {
     Install(Box<ModuleSheet>),
 }
 impl Reader {
+    /// The page shown, as a saved position.
+    pub fn place(&self) -> String {
+        self.anchor.0.clone()
+    }
+    /// Goes where KOReader left the book, after a plugin was open over it.
+    pub fn follow_koreader(&mut self, cx: &mut EventCx) {
+        let Some(place) = crate::zen::host::take_returned(&self.id).filter(|p| *p != self.anchor.0) else { return };
+        // KOReader builds other documents (Word, MOBI) differently, so its places don't exist here.
+        let format = self.book_path.as_deref().and_then(crate::library::format::BookFormat::from_path);
+        if format == Some(crate::library::format::BookFormat::Document) {
+            return;
+        }
+        self.jump_position(None, Position(place), cx);
+    }
     pub fn book_id(&self) -> &str {
         &self.id
     }

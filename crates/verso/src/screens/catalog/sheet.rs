@@ -613,5 +613,7 @@ fn format_rank(format: BookFormat) -> u8 {
         BookFormat::Fb2 => 3,
         BookFormat::Text => 4,
         BookFormat::Markdown => 5,
+        BookFormat::Document => 6,
+        BookFormat::External => 7,
     }
 }

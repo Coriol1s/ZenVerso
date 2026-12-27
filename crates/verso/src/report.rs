@@ -46,7 +46,7 @@ fn shown_path_in(paths: &crate::platform::storage::DevicePaths, filename: &str) 
 
 /// Where crash and problem reports live (`<storage_root>/verso/reports`).
 pub fn reports_dir(data: &Path) -> PathBuf {
-    Paths::for_device(data).root.join("verso/reports")
+    Paths::for_device(data).root.join("zenverso/reports")
 }
 
 /// The marker file recording the newest crash report already seen by the user.
@@ -87,7 +87,7 @@ pub fn dismiss_crash(data: &Path, filename: &str) -> Result<()> {
 /// Locates `report.sh`: installed under `<storage_root>/verso/tools/report.sh`,
 /// with a checkout fallback on desktop so the simulator can run it too.
 fn report_script(storage_root: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
-    let installed = storage_root.join("verso/tools/report.sh");
+    let installed = storage_root.join("zenverso/tools/report.sh");
     if installed.is_file() {
         return Some((installed, None));
     }

@@ -219,7 +219,7 @@ fn pick_books<'a>(home: &Summary, index: &'a LibraryIndex, opened: Option<&HashS
     let usable = |b: &&Book| {
         b.available
             && b.error.is_none()
-            && !matches!(BookFormat::from_path(&b.path), Some(BookFormat::Pdf | BookFormat::Comic))
+            && !matches!(BookFormat::from_path(&b.path), Some(BookFormat::Pdf | BookFormat::Comic | BookFormat::External))
     };
     let by_id = |id: &str| index.books.iter().filter(usable).find(|b| b.id == id);
     let mut recent: Vec<_> = home.books.iter().filter(|e| e.status.last_opened > 0).collect();

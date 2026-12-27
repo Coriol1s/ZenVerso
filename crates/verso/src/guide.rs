@@ -22,7 +22,7 @@ pub fn is(id: &str) -> bool {
 /// root, or the repository's own in the simulator and tests.
 pub fn path() -> PathBuf {
     match &crate::platform::storage::paths().install_root {
-        Some(root) => root.join("verso/guide/user-guide.md"),
+        Some(root) => root.join("zenverso/guide/user-guide.md"),
         None => PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/user-guide.md")),
     }
 }

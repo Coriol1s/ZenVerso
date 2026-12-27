@@ -35,6 +35,7 @@ pub mod top_drawer;
 pub mod transfer;
 pub mod untested;
 pub mod update;
+pub mod zen;
 
 use std::time::Instant;
 

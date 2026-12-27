@@ -117,7 +117,7 @@ impl Books {
         let width = self.screen.w - 2 * t.margin;
         let pager_w = Pager::compact_width(t);
         let pager_h = t.mm(4.1);
-        let grid_bottom = self.screen.bottom() - t.margin;
+        let grid_bottom = self.screen.bottom() - t.margin - super::zen_home::bar_height(t);
         if let Some(search) = &mut self.search {
             search.all.kind = if search.scope == Scope::All { ButtonKind::Primary } else { ButtonKind::Secondary };
             search.current.kind = if search.scope == Scope::All { ButtonKind::Secondary } else { ButtonKind::Primary };
@@ -331,7 +331,7 @@ impl Books {
         t: &Theme,
     ) -> Grid {
         let top = t.top_bar + t.mm(LIBRARY_HEADER_TOP_MM) + t.mm(LIBRARY_HEADER_H_MM) + t.mm(LIBRARY_HEADER_GAP_MM);
-        let bottom = screen.bottom() - t.margin;
+        let bottom = screen.bottom() - t.margin - super::zen_home::bar_height(t);
         let area = Rect::new(t.margin, top, screen.w - 2 * t.margin, (bottom - top).max(t.target));
         library_grid(screen, area, count, view, folders_only, t)
     }
@@ -548,9 +548,10 @@ impl Books {
         // Compact rows: five short words don't need full-height rows.
         let anchor = Point::new(button.center().x, button.bottom());
         let tiles = self.l10n.t("library-view-tiles");
+        let spines = self.l10n.t("library-view-spines");
         let list = self.l10n.t("library-view-list");
         let view = Segmented::texts(
-            &[tiles.as_ref(), list.as_ref()],
+            &[tiles.as_ref(), spines.as_ref(), list.as_ref()],
             LibraryView::ALL.iter().position(|&v| v == self.view).unwrap_or(0),
         );
         let choice = Some((self.l10n.t("library-view-label").into_owned(), view));

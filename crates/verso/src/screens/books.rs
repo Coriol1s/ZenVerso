@@ -72,9 +72,11 @@ mod rows;
 mod screen;
 mod selection;
 mod sheets;
+mod spines;
 mod synopsis;
 mod text;
 mod thumbnails;
+mod zen_home;
 use browse::GroupTile;
 pub(crate) use cover_draw::cover_title_style;
 use cover_draw::{
@@ -383,6 +385,10 @@ pub struct Books {
     pager: Pager,
     header: Rect,
     home_view: HomeView,
+    /// A book for the KOReader panel, opened by the next pending work.
+    external: Option<Book>,
+    /// ZenOS's Home and tab bar; None in tests of Verso's own Home.
+    zen: Option<zen_home::ZenHome>,
     /// The one menu or sheet open over Home, Library or Search.
     overlay: Option<Overlay>,
     selection: Option<Selection>,
@@ -650,6 +656,8 @@ impl Books {
             pager,
             header: Rect::default(),
             home_view: HomeView::new(l10n),
+            external: None,
+            zen: None,
             overlay: None,
             selection: None,
             carry: None,
@@ -695,6 +703,10 @@ impl Books {
             warm_touched: HashSet::new(),
             opened_touched: false,
         };
+        if !cfg!(test) {
+            s.zen = Some(zen_home::ZenHome::new(&s.store));
+            s.place_tabs(t);
+        }
         s.pager.page = s.navigation.page();
         s.reload_stats_card();
         let t_ref = std::time::Instant::now();

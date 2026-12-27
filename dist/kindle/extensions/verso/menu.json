@@ -1,22 +1,22 @@
 {
 	"items": [
 	{
-		"name": "Verso",
+		"name": "ZenVerso",
 		"priority": 0,
 		"items": [
 		{
-			"name": "Start Verso",
+			"name": "Start ZenVerso",
 			"priority": 1,
 			"action": "/bin/sh",
-			"params": "/mnt/us/verso/verso.sh kual",
+			"params": "/mnt/us/zenverso/verso.sh kual",
 			"status": false,
-			"internal": "status Starting Verso"
+			"internal": "status Starting ZenVerso"
 		},
 		{
 			"name": "Create problem report",
 			"priority": 2,
 			"action": "/bin/sh",
-			"params": "/mnt/us/verso/tools/report.sh report",
+			"params": "/mnt/us/zenverso/tools/report.sh report",
 			"status": true,
 			"internal": "status Creating problem report"
 		}
