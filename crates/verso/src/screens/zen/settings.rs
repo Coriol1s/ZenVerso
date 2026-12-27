@@ -45,7 +45,9 @@ enum Place {
     Formats,
     Shelves,
     Badges,
+    KindleLib,
     Reader,
+    Bookends,
     Themes,
     Interface,
     Tabs,
@@ -60,6 +62,7 @@ enum Place {
     PickGenre,
     PickCollection,
     General,
+    SleepScreen,
     Schedule,
     Lockdown,
     Extras,
@@ -67,7 +70,7 @@ enum Place {
 }
 impl Place {
     /// Those Search looks through.
-    const SEARCHED: [Place; 21] = [
+    const SEARCHED: [Place; 24] = [
         Place::Goals,
         Place::Status,
         Place::Layout,
@@ -78,15 +81,18 @@ impl Place {
         Place::Presets,
         Place::Quotes,
         Place::Library,
+        Place::KindleLib,
         Place::Formats,
         Place::Shelves,
         Place::Badges,
         Place::Reader,
+        Place::Bookends,
         Place::Themes,
         Place::Interface,
         Place::Tabs,
         Place::Shortcuts,
         Place::General,
+        Place::SleepScreen,
         Place::Schedule,
         Place::Extras,
     ];
@@ -103,10 +109,12 @@ impl Place {
             Place::Layout => "Layout",
             Place::Details => "Book details",
             Place::Library => "Library",
+            Place::KindleLib => "Kindle Virtual Library",
             Place::Formats => "Formats to show",
             Place::Shelves => "Collections",
             Place::Badges => "Badges",
             Place::Reader => "Reader",
+            Place::Bookends => "Bookends overlays",
             Place::Themes => "Reader themes",
             Place::Interface => "Interface",
             Place::Tabs => "Tab bar",
@@ -122,6 +130,7 @@ impl Place {
             Place::PickGenre => "Which genre?",
             Place::PickCollection => "Which collection?",
             Place::General => "General",
+            Place::SleepScreen => "Custom sleep screen",
             Place::Schedule => "Light and night mode by the clock",
             Place::Lockdown => "Lockdown",
             Place::Extras => "Extras",
@@ -141,6 +150,8 @@ enum Name {
     Break,
     Theme,
     StatusText,
+    BookendsLine(usize),
+    SleepNote,
 }
 #[derive(Clone)]
 enum Act {
@@ -155,6 +166,7 @@ enum Act {
     Theme(bool, ReaderTheme),
     Ask(Name),
     DropCollection(String),
+    ClearKindleCache,
     Open(Do),
     Setup,
     Plugins,
@@ -287,6 +299,20 @@ impl Settings {
         let mut this = Self::new(t, screen, store, waker);
         this.path.push(Place::Library);
         this.path.push(Place::Formats);
+        this.show(t, true);
+        this
+    }
+    pub fn bookends(t: &Theme, screen: Rect, store: Store, waker: Waker) -> Self {
+        let mut this = Self::new(t, screen, store, waker);
+        this.path.push(Place::Reader);
+        this.path.push(Place::Bookends);
+        this.show(t, true);
+        this
+    }
+    pub fn sleep_screen(t: &Theme, screen: Rect, store: Store, waker: Waker) -> Self {
+        let mut this = Self::new(t, screen, store, waker);
+        this.path.push(Place::General);
+        this.path.push(Place::SleepScreen);
         this.show(t, true);
         this
     }
@@ -477,11 +503,27 @@ impl Settings {
                 toggle("Series as folders", "Books of one series share a tile in a folder", c.series_folders, |c| {
                     c.series_folders = !c.series_folders;
                 }),
+                go("Kindle Virtual Library", "Browse /var/local/cc.db & manage cache", Icon::Library, Place::KindleLib),
                 page("Library folders", "Where books are looked for", PageId::LibraryFolders),
                 page("Covers", "", PageId::Covers),
                 page("Progress bars", "", PageId::ProgressBars),
                 page("Catalogs", "Your OPDS servers", PageId::Catalogs),
                 page("More library settings", "Series, formats and text files", PageId::Library),
+            ],
+            Place::KindleLib => vec![
+                entry(
+                    Row::new("Open Kindle Library")
+                        .sub("Read-only browse of /var/local/cc.db; prepares KFX on first open")
+                        .icon(Icon::Library)
+                        .chevron(),
+                    Act::Open(Do::View(Tab::KindleLibrary)),
+                ),
+                entry(
+                    Row::new("Clear Kindle cache")
+                        .sub("Deletes prepared EPUBs in zenverso/data/kindle-cache/")
+                        .icon(Icon::Refresh),
+                    Act::ClearKindleCache,
+                ),
             ],
             Place::Formats => {
                 let present = formats::present(self.index());
@@ -544,6 +586,16 @@ impl Settings {
             Place::Reader => vec![
                 page("Text", "Font, size and spacing", PageId::Text),
                 page("Page layout", "Margins, header and footer", PageId::PageLayout),
+                go(
+                    "Bookends overlays",
+                    if c.bookends.enabled { "On · custom tokens, icons and progress bars" } else { "Off" },
+                    Icon::Layout,
+                    Place::Bookends,
+                ),
+                entry(
+                    Row::new("X-Ray").sub("Spoiler-free character & timeline guide").icon(Icon::Search).chevron(),
+                    Act::Open(Do::View(Tab::XRay)),
+                ),
                 go("Reader themes", "Page and text tones by day and at night", Icon::Moon, Place::Themes),
                 choice(
                     "Swipe up opens",
@@ -562,6 +614,52 @@ impl Settings {
                 page("Progress sync", "", PageId::ProgressSync),
                 page("More reading settings", "", PageId::Reading),
             ],
+            Place::Bookends => {
+                use crate::zen::bookends::{self, PRESETS};
+                let b = &c.bookends;
+                let preset_idx = PRESETS.iter().position(|p| *p == b.preset).unwrap_or(0);
+                let next_preset = PRESETS[(preset_idx + 1) % PRESETS.len()];
+                let mut rows = vec![
+                    toggle("Enable Bookends", "Custom tokens, icons and per-line progress bars", b.enabled, |c| {
+                        c.bookends.enabled = !c.bookends.enabled;
+                    }),
+                    toggle("Replace stock reader bars", "Hide Verso's default header/footer while Bookends is on", b.replace_stock_bars, |c| {
+                        c.bookends.replace_stock_bars = !c.bookends.replace_stock_bars;
+                    }),
+                    entry(
+                        Row::new("Preset").sub("Tap to cycle layout presets").value(b.preset.clone()),
+                        Act::Edit(edit(move |c| {
+                            c.bookends.preset = next_preset.to_owned();
+                            c.bookends.lines = bookends::preset_lines(next_preset);
+                        })),
+                    ),
+                ];
+                for (i, line) in b.lines.iter().enumerate() {
+                    let bar_note = if line.bar == bookends::BarMode::None {
+                        String::new()
+                    } else {
+                        format!(" · bar: {}", line.bar.label())
+                    };
+                    let row = Row::new(format!("{}: {}", line.anchor.label(), line.format))
+                        .sub(format!("{}pt{bar_note} · tap to edit format", line.size_pt))
+                        .chevron();
+                    rows.push(entry(row, Act::Ask(Name::BookendsLine(i))));
+                    let next_bar = line.bar.next();
+                    rows.push(entry(
+                        Row::new(format!("{} progress bar", line.anchor.label())).value(line.bar.label()),
+                        Act::Edit(edit(move |c| {
+                            if let Some(l) = c.bookends.lines.get_mut(i) {
+                                l.bar = next_bar;
+                            }
+                        })),
+                    ));
+                }
+                rows.push(entry(
+                    Row::new("Tokens: %title %author %chapter %c %t %pct %chap_left %time_left %clock %battery [icon=book]").dim(),
+                    Act::None,
+                ));
+                rows
+            }
             Place::Themes => {
                 let tone = |name: &str, at: fn(&mut Config) -> &mut u8, now: u8| {
                     number(name, "0 is black, 100 is white", now.to_string(), move |c, by| {
@@ -716,14 +814,25 @@ impl Settings {
                 ICONS.into_iter().enumerate().map(row).collect()
             }
             Place::PickAction => {
-                let all = menu::actions(&self.store);
-                picks(all.into_iter().map(|(id, title)| (title, Target::Action(id))).collect(), Icon::ZenTools)
+                let all: Vec<_> = menu::actions(&self.store)
+                    .into_iter()
+                    .filter(|(id, title)| {
+                        !crate::zen::plugins::is_native_port(id) && !crate::zen::plugins::is_native_port(title)
+                    })
+                    .map(|(id, title)| (title, Target::Action(id)))
+                    .collect();
+                picks(all, Icon::ZenTools)
             }
             Place::PickPlugin => {
                 let menu = menu::load(&self.store);
                 let mut found: Vec<(String, Target)> = menu
                     .iter()
-                    .filter(|e| !e.plugin.is_empty())
+                    .filter(|e| {
+                        !e.plugin.is_empty()
+                            && !crate::zen::plugins::is_native_port(&e.plugin)
+                            && !crate::zen::plugins::is_native_port(&e.id)
+                            && !crate::zen::plugins::is_native_port(&e.title)
+                    })
                     .map(|e| (e.title.clone(), Target::Menu(e.id.clone())))
                     .collect();
                 if found.is_empty() {
@@ -758,11 +867,50 @@ impl Settings {
                 page("Wi-Fi and transfer", "", PageId::Wifi),
                 go("Light and night mode by the clock", schedule_note(&c), Icon::ZenSun, Place::Schedule),
                 page("Screen and sleep", "", PageId::Display),
-                page("Sleep screen", "", PageId::SleepScreen),
+                go(
+                    "Custom sleep screen",
+                    if c.sleep_screen.enabled { c.sleep_screen.layout.label() } else { "Off" },
+                    Icon::ZenSleep,
+                    Place::SleepScreen,
+                ),
+                page("Sleep screen background", "", PageId::SleepScreen),
                 page("Updates", "Look for a new ZenVerso", PageId::Updates),
                 page("Help", "", PageId::Help),
                 page("Advanced", "", PageId::Advanced),
             ],
+            Place::SleepScreen => {
+                let s = &c.sleep_screen;
+                let next_layout = s.layout.next();
+                vec![
+                    toggle("Enable custom sleep overlay", "Draw cover info, stats and progress on suspend", s.enabled, |c| {
+                        c.sleep_screen.enabled = !c.sleep_screen.enabled;
+                    }),
+                    entry(
+                        Row::new("Overlay layout").value(s.layout.label()),
+                        Act::Edit(edit(move |c| c.sleep_screen.layout = next_layout)),
+                    ),
+                    toggle("Show book title", "", s.show_title, |c| c.sleep_screen.show_title = !c.sleep_screen.show_title),
+                    toggle("Show author", "", s.show_author, |c| c.sleep_screen.show_author = !c.sleep_screen.show_author),
+                    toggle("Show reading progress bar", "", s.show_progress, |c| {
+                        c.sleep_screen.show_progress = !c.sleep_screen.show_progress;
+                    }),
+                    toggle("Show reading stats & streak", "", s.show_stats, |c| {
+                        c.sleep_screen.show_stats = !c.sleep_screen.show_stats;
+                    }),
+                    toggle("Show battery level", "", s.show_battery, |c| {
+                        c.sleep_screen.show_battery = !c.sleep_screen.show_battery;
+                    }),
+                    toggle("Show clock", "", s.show_clock, |c| c.sleep_screen.show_clock = !c.sleep_screen.show_clock),
+                    toggle("Dark banner", "Invert overlay colors", s.invert_banner, |c| {
+                        c.sleep_screen.invert_banner = !c.sleep_screen.invert_banner;
+                    }),
+                    entry(
+                        noted("Custom note", if s.custom_note.is_empty() { "Tap to add a message" } else { &s.custom_note })
+                            .chevron(),
+                        Act::Ask(Name::SleepNote),
+                    ),
+                ]
+            }
             Place::Schedule => {
                 let s = &c.schedule;
                 vec![
@@ -975,6 +1123,14 @@ impl Settings {
                 if name == Name::StatusText {
                     self.field.edit(&TextInput::Insert(self.config.look.status_text.clone()));
                 }
+                if let Name::BookendsLine(i) = name
+                    && let Some(line) = self.config.bookends.lines.get(i)
+                {
+                    self.field.edit(&TextInput::Insert(line.format.clone()));
+                }
+                if name == Name::SleepNote {
+                    self.field.edit(&TextInput::Insert(self.config.sleep_screen.custom_note.clone()));
+                }
                 self.keyboard.set_submit("Save");
                 self.asking = Some(name);
                 self.show(t, true);
@@ -986,6 +1142,10 @@ impl Settings {
                 self.show(t, false);
                 cx.toast(format!("Deleted {name}. Its books stay in the library."), None);
             }
+            Act::ClearKindleCache => match crate::zen::kindle_lib::clear_cache(&store) {
+                Ok(n) => cx.toast(format!("Cleared {n} cached Kindle files"), Some(Icon::Check)),
+                Err(e) => cx.toast(format!("Couldn't clear cache: {e:#}"), None),
+            },
             Act::Open(what) => return Action::Run(what),
             Act::Setup => return Action::Push(Box::new(setup::Setup::new(t, self.screen, store, waker))),
             Act::Plugins => return Action::Push(Box::new(plugins::Plugins::new(t, self.screen, store, waker))),
@@ -1010,6 +1170,12 @@ impl Settings {
                 self.config = Config::update(&self.store, |c| match name {
                     Name::Break => c.launcher.push(Launch::Break(text)),
                     Name::StatusText => c.look.status_text = text,
+                    Name::BookendsLine(i) => {
+                        if let Some(line) = c.bookends.lines.get_mut(i) {
+                            line.format = text;
+                        }
+                    }
+                    Name::SleepNote => c.sleep_screen.custom_note = text,
                     Name::Theme => c.saved_themes.push(ReaderTheme { name: text, tone: c.themes.0, font: Some(font) }),
                     Name::Preset => {
                         let home = c.home.clone();

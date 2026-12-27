@@ -118,7 +118,11 @@ impl Books {
         if !in_series {
             sort::order_by_keys(books, self.sort_keys.get(books, self.sort, &ranks), &mut shown);
         }
-        self.books = ShownBooks::Indexed(shown);
+        if in_library && self.navigation.browse == Browse::Kindle {
+            self.books = ShownBooks::Home(self.kindle_books());
+        } else {
+            self.books = ShownBooks::Indexed(shown);
+        }
         // The resume card lives on Home only; Library and Search are plain grids.
         self.home_view.continue_id = None;
         self.home_view.continue_rect = Rect::default();

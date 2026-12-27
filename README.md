@@ -99,17 +99,18 @@ Swipe up or tap the arrow to close it.
 | --- | --- |
 | **1. Controls** (switches) | Wi-Fi, Exit, Sleep, Restart; brightness, and warmth on the thermometer side |
 | **2. Launcher** (dots) | The buttons and folders you choose, pinned plugins, the last books read |
-| **3. Files** (cabinet) | Library view (folders, all books, authors, series, genres, status, languages, collections, history), **Formats to show**, rescan, library folders, covers, send books over Wi-Fi, browse files |
+| **3. Files** (cabinet) | Library view (folders, all books, authors, series, genres, status, languages, collections, history, **Kindle Library**), **Formats to show**, rescan, library folders, covers, **FileSync (wireless file manager)**, send books over Wi-Fi, browse files |
 | **4. Settings** (gear) | Frontlight, Night mode, **Wi-Fi networks**, Network, Screen, Taps and gestures, Navigation, Document, Language, Device |
-| **5. Tools** (crossed tools) | **Your plugins**, More tools, and *Browse and install plugins* |
-| **6. Search** (magnifier) | Search in this book, file search, find books online, dictionary, vocabulary builder, Wikipedia, calibre search, OPDS catalogs, and **plugins that belong under Search** |
+| **5. Tools** (crossed tools) | **X-Ray**, **Bookends**, **Custom sleep screen**, *Browse and install plugins*, your other plugins, More tools |
+| **6. Search** (magnifier) | Search in this book, file search, find books online, **Z-Library**, **Anna's Archive**, **Manga (Rakuyomi)**, My catalogs, dictionary, vocabulary builder, Wikipedia, calibre search, OPDS catalogs |
 | **7. Main menu** (three lines) | History, Open last document, Favorites, Collections, Bookmark browser, **Update**, Help, Exit |
 | **8. Settings** (ring) | Opens the settings window: Home, Library, Reader, Interface, General, Extras, KOReader, About, with search |
 | **9. Home** (house) | Back to Home from anywhere, closing the open book |
 
 **While reading:** tap the middle of the page for the reader's own menu (text size, contents,
 **Pages**, bookmarks, search). *Pages* shows nine pages at a time as pictures; tap one to go there,
-**+** for larger pictures, or the bookmark for bookmarked pages only. Hold a word to look it up, or drag to highlight.
+**+** for larger pictures, or the bookmark for bookmarked pages only. Hold a word to look it up
+(including spoiler-free **X-Ray** entries when cached for the book), or drag to highlight.
 
 ### The settings window
 
@@ -125,8 +126,11 @@ Tap the **ring tab**. Everything below is in it, and the magnifier at the top se
 | Give each folder and tab its own look and sort | *Library* → *A view for each place* |
 | Hide books by format | *Library* → *Formats to show* |
 | Make or delete collections | *Library* → *Collections* |
+| Manage cached native Kindle books (`kindle-cache`) | *Library* → *Kindle Library cache* |
 | Show New and Favorites marks, or series as folders | *Library* |
 | Set the page and text tones for day and night | *Reader* → *Reader themes* |
+| Configure reader header/footer tokens, icons and progress bars | *Reader* → *Bookends* |
+| Configure cover, stats, clock and battery overlays on sleep | *Interface* → *Custom sleep screen* |
 | Choose what swiping up opens in a book | *Reader* |
 | Choose the bottom tabs, their style and the start tab | *Interface* → *Tab bar* |
 | Choose the round buttons | *Interface* → *Controls* |
@@ -152,34 +156,52 @@ is never changed.
 ## Key features
 
 - **Finds books by itself.** The whole Kindle is searched; there are no folders to choose.
-- **Books always open in Verso's reader,** also from Favorites, Collections and KOReader's
-  file list.
+- **Kindle Virtual Library:** browse your native Kindle catalog (`/var/local/cc.db`) directly
+  from *Library view* → *Kindle Library*, caching converted copies on first open into
+  `zenverso/data/kindle-cache/`.
+- **Books always open in Verso's reader,** also from Favorites, Collections, Kindle Library,
+  Manga (Rakuyomi) and KOReader's file list.
 - **Home widgets you can resize:** clock, current book, reading stats, goal, book strip,
   quote, random unread book.
 - **Shelves** by author, series, genre, status, language and collection, reading history, and a
   view of book **spines** (Library → sort button).
+- **Bookends & Customisable Sleep Screen:** native Rust reader header/footer tokens, icons,
+  and per-line progress bars, plus custom cover/stats/clock/battery sleep overlays rendered
+  directly on suspend.
+- **Native X-Ray:** spoiler-free character, location, term, historical and timeline lookups
+  from `xray_cache.json` via both in-reader word lookup and a full browse screen.
+- **Wireless FileSync:** embedded HTTP file manager (*Files* → *FileSync*) with on-screen IP
+  and QR code for browsing and uploading from an iPad or computer browser while protecting
+  system, jailbreak and KOReader folders.
 - **A page browser** with small pictures of the pages.
 - **All highlights in one place:** main menu → *Bookmark browser*.
-- **Find books online:** Project Gutenberg, the Internet Archive's free books and your own
-  OPDS catalogues.
+- **Find books online:** native **Z-Library**, **Anna's Archive**, **Rakuyomi (Manga)**,
+  Project Gutenberg, the Internet Archive's free books and your own OPDS catalogues.
 - **One-tap backup** of settings, positions, highlights and plugin data.
 - **Updates on the Kindle,** with an automatic way back if a new version does not start.
 
 ## Plugins
 
-- **Open:** each plugin is under the same tab as in KOReader and ZenOS. Most are in **Tools**,
-  some in **Search** or *More tools*. ZenVerso reads this from KOReader itself, including your
-  own `filemanager_menu_order.lua`, about 20 seconds after it starts. With a book open, the plugin works on that
-  book, and the reader follows if the plugin moves the page.
+- **Built-in native ports:** Z-Library, Anna's Archive, Kindle Virtual Library, Bookends,
+  Customisable Sleep Screen, X-Ray, FileSync and Rakuyomi run natively in Rust without
+  launching KOReader. Their old KOReader Lua entries are hidden automatically so you never
+  see two copies of the same plugin, and any saved ZenOS shortcuts redirect straight to the
+  native screen.
+- **Open other plugins:** each remaining KOReader plugin is under the same tab as in KOReader
+  and ZenOS. Most are in **Tools**, some in **Search** or *More tools*. ZenVerso reads this
+  from KOReader itself, including your own `filemanager_menu_order.lua`, about 20 seconds
+  after it starts. With a book open, the plugin works on that book, and the reader follows if
+  the plugin moves the page.
 - **Install:** Tools → *Browse and install plugins* → *Browse*. The list is every GitHub
-  project tagged `koreader-plugin`.
+  project tagged `koreader-plugin` (excluding plugins already built into ZenVerso).
 - **Pin to the launcher, update or remove:** hold a plugin in that screen. Only plugins
   installed from ZenVerso can be removed there.
 - **Internet:** a plugin that needs the internet turns Wi-Fi on and waits until it works.
-- **Logins** are copied from KOReader when you import. A login changed in one app afterwards
+- **Logins** are copied from KOReader when you import (and Z-Library also auto-imports
+  existing credentials from `zenverso/data/koreader/`). A login changed in one app afterwards
   is not carried to the other; import again to copy it over.
 
-Plugins run in KOReader's own engine, shown inside ZenVerso. Those that only change
+Other plugins run in KOReader's own engine, shown inside ZenVerso. Those that only change
 KOReader's own screens (its Home, its status bar) have no effect on ZenVerso's.
 
 ## Updating
@@ -208,8 +230,9 @@ and publishes it; Kindles then offer it.
 | Opens in | Formats |
 | --- | --- |
 | Verso's reader | EPUB, FB2, PDF, CBZ, CBT, TXT, Markdown, MOBI, AZW, PRC, DOCX, DOC, RTF, ODT, CHM, HTML, FB3 |
+| Kindle Library (cached on first open) | Native Kindle library items via on-device `kindle-helper` / `kfxdedrm` pipeline |
 | KOReader, inside ZenVerso | CBR, CB7, DJVU, XPS |
-| Not supported | AZW3, KFX, and any copy-protected (DRM) book |
+| Not supported directly | Uncached DRM books without the on-device helper |
 
 ## Backup, restore and removal
 
@@ -224,11 +247,13 @@ and publishes it; Kindles then offer it.
 | --- | --- |
 | `zenverso/` | The app |
 | `zenverso/data/` | Settings, positions, highlights |
-| `zenverso/data/zen.json` | Tabs, Home, Controls, Launcher and the rest of the settings window |
+| `zenverso/data/zen.json` | Tabs, Home, Controls, Launcher, Bookends, Sleep screen and the rest of the settings window |
 | `zenverso/data/zen-collections.json`, `zen-details.json` | Collections, and book details you corrected |
+| `zenverso/data/zen-zlibrary.json`, `zen-annas.json`, `zen-rakuyomi.json` | Saved Z-Library, Anna's Archive and Rakuyomi settings and manga library |
+| `zenverso/data/kindle-cache/`, `zenverso/data/xray/` | Cached Kindle Library conversions and X-Ray caches |
 | `zenverso/data/koreader/` | Plugins' settings and logins, and plugins installed here |
 | `zenverso-backups/` | Backups |
-| `Books/` | Books downloaded from *Find books online* |
+| `Books/` | Books and manga chapters downloaded from *Find books online*, Z-Library, Anna's Archive and Rakuyomi |
 
 ## Limits
 

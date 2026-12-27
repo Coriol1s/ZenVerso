@@ -15,7 +15,12 @@ impl Reader {
                 }
             }
             let layout = &self.settings.page_layout;
-            if layout.top.on || layout.bottom.on || layout.progress != crate::page_layout::ProgressLine::Off {
+            let bookends = if cfg!(test) { None } else { crate::zen::bookends() };
+            let hide_stock = bookends.as_ref().is_some_and(|b| b.enabled && b.replace_stock_bars);
+            let want_stock = !hide_stock
+                && (layout.top.on || layout.bottom.on || layout.progress != crate::page_layout::ProgressLine::Off);
+            let want_bookends = bookends.as_ref().is_some_and(|b| b.enabled);
+            if want_stock || want_bookends {
                 let started = Instant::now();
                 let mut data = bar_data(
                     &self.toc,
@@ -29,11 +34,28 @@ impl Reader {
                     cx.l10n,
                 );
                 let mut ticks = None;
-                if layout.chapter_marks && self.bars.ticks.is_none() {
+                let need_ticks = (want_stock && layout.chapter_marks)
+                    || bookends.as_ref().is_some_and(|b| b.enabled && b.lines.iter().any(|l| l.bar_ticks));
+                if need_ticks && self.bars.ticks.is_none() {
                     ticks = Some(data.chapter_starts());
                     data.ticks = ticks.as_deref();
                 }
-                bars::draw(cx, layout, &geometry, &data, self.is_rtl());
+                if want_stock {
+                    bars::draw(cx, layout, &geometry, &data, self.is_rtl());
+                }
+                if let Some(cfg) = &bookends
+                    && cfg.enabled
+                {
+                    crate::zen::bookends::draw(
+                        cx,
+                        cfg,
+                        self.screen,
+                        &geometry,
+                        &data,
+                        self.is_rtl(),
+                        crate::zen::clock_24h(),
+                    );
+                }
                 if let Some(ticks) = ticks {
                     self.bars.ticks = Some(ticks);
                 }

@@ -28,6 +28,7 @@ impl Reader {
         match &self.overlay {
             Overlay::Lookup(lookup) => Some(lookup.rect(t)),
             Overlay::SelectionActions(bar) => Some(bar.bounds(t)),
+            Overlay::XRay(popup) => Some(popup.rect()),
             _ => None,
         }
     }
@@ -106,9 +107,74 @@ impl Reader {
             self.selection.fit(units, context, &self.worker);
         }
     }
+    pub(super) fn xray_position(&self) -> crate::zen::xray::ReadingPosition {
+        let page = self.shown.as_ref().map_or(self.target, |p| p.number);
+        let mut chapter_index = 0usize;
+        let mut chapter_title = String::new();
+        let mut ch_start = 0usize;
+        let mut ch_end = self.pages.max(1);
+        for (i, entry) in self.toc.iter().enumerate() {
+            if entry.page <= page {
+                chapter_index = i + 1;
+                chapter_title = entry.title.clone();
+                ch_start = entry.page;
+            } else {
+                ch_end = entry.page;
+                break;
+            }
+        }
+        let span = ch_end.saturating_sub(ch_start).max(1);
+        let chapter_pct = (page.saturating_sub(ch_start) as f32 / span as f32).clamp(0.0, 1.0);
+        crate::zen::xray::ReadingPosition {
+            book_id: self.id.clone(),
+            book_path: self.book_path.clone(),
+            book_title: self.metadata.title.clone(),
+            book_author: self.metadata.authors.clone(),
+            chapter_index,
+            chapter_title,
+            chapter_pct,
+            page: page + 1,
+            pages: self.pages,
+        }
+    }
+
+    pub(super) fn publish_xray_position(&self) {
+        if !cfg!(test) {
+            crate::zen::xray::set_reading_position(Some(self.xray_position()));
+        }
+    }
+
+    pub(super) fn try_xray_lookup(&mut self, query: &str, cx: &mut EventCx) -> bool {
+        if cfg!(test) {
+            return false;
+        }
+        let pos = self.xray_position();
+        let Some((cache, _)) = crate::zen::xray::load(&self.store, &pos.book_id, pos.book_path.as_deref()) else {
+            return false;
+        };
+        let Some(entity) = cache.lookup(query, Some(&pos)) else { return false };
+        let popup = crate::screens::zen::xray::XRayPopup::new(
+            cx.theme,
+            self.screen,
+            query.to_owned(),
+            cache,
+            Some(pos),
+            entity,
+        );
+        self.overlay = Overlay::XRay(Box::new(popup));
+        cx.redraw();
+        true
+    }
+
     pub(super) fn selection_released(&mut self, cx: &mut EventCx) {
         if let Some(text) = self.selection.take_released() {
             if self.selection.extending {
+                return;
+            }
+            if text.split_whitespace().count() <= 3
+                && text.trim().chars().count() <= LONGEST_WORD
+                && self.try_xray_lookup(&text, cx)
+            {
                 return;
             }
             if text.split_whitespace().count() == 1 && text.trim().chars().count() <= LONGEST_WORD {

@@ -89,6 +89,7 @@ pub fn browse_label(browse: Browse, l10n: L10n) -> Cow<'static, str> {
         Browse::Languages => return "Languages".into(),
         Browse::Collections => return "Collections".into(),
         Browse::History => return "History".into(),
+        Browse::Kindle => return "Kindle Library".into(),
     };
     l10n.t(key)
 }
@@ -97,7 +98,7 @@ pub fn browse_label(browse: Browse, l10n: L10n) -> Cow<'static, str> {
 pub fn browse_counted(browse: Browse, count: usize, l10n: L10n) -> String {
     let key = match browse {
         Browse::Folders => "browse-count-folders",
-        Browse::Books | Browse::History => "browse-count-books",
+        Browse::Books | Browse::History | Browse::Kindle => "browse-count-books",
         Browse::Authors => "browse-count-authors",
         Browse::Series => "browse-count-series",
         Browse::Genres => "browse-count-genres",

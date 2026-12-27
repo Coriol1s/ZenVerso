@@ -481,8 +481,27 @@ impl App {
         let panel = |request: Request| {
             Action::Push(Box::new(zen::panel::Panel::new(t, bounds, &store, waker.clone(), &request)))
         };
+        let native_go = |port: crate::zen::plugins::NativePort| match port {
+            crate::zen::plugins::NativePort::ZLibrary => Go::ZLibrary,
+            crate::zen::plugins::NativePort::AnnasArchive => Go::AnnasArchive,
+            crate::zen::plugins::NativePort::KindleLibrary => Go::View(crate::zen::Tab::KindleLibrary),
+            crate::zen::plugins::NativePort::Bookends => Go::Bookends,
+            crate::zen::plugins::NativePort::SleepScreen => Go::SleepScreenSettings,
+            crate::zen::plugins::NativePort::XRay => Go::XRay,
+            crate::zen::plugins::NativePort::FileSync => Go::FileSync,
+            crate::zen::plugins::NativePort::Rakuyomi => Go::Manga,
+        };
         let action = match go {
             Go::Online => Action::Push(Box::new(zen::online::Online::new(t, bounds, store, waker))),
+            Go::ZLibrary => Action::Push(Box::new(zen::online::Online::zlibrary(t, bounds, store, waker))),
+            Go::AnnasArchive => Action::Push(Box::new(zen::online::Online::annas(t, bounds, store, waker))),
+            Go::XRay => Action::Push(Box::new(zen::xray::XRayScreen::new(t, bounds, store, None))),
+            Go::FileSync => Action::Push(Box::new(zen::filesync::FileSyncScreen::new(t, bounds, store, waker))),
+            Go::Manga => Action::Push(Box::new(zen::rakuyomi::RakuyomiScreen::new(t, bounds, store, waker))),
+            Go::Bookends => Action::Push(Box::new(zen::settings::Settings::bookends(t, bounds, store, waker))),
+            Go::SleepScreenSettings => {
+                Action::Push(Box::new(zen::settings::Settings::sleep_screen(t, bounds, store, waker)))
+            }
             Go::Highlights => Action::Push(Box::new(zen::highlights::Highlights::new(t, bounds, store, waker))),
             Go::Stats => Action::Push(Box::new(crate::screens::stats::StatsScreen::new(t, bounds, store, waker))),
             Go::Plugins => Action::Push(Box::new(zen::plugins::Plugins::new(t, bounds, store, waker))),
@@ -491,14 +510,25 @@ impl App {
             Go::Networks => Action::Push(Box::new(zen::networks::Networks::new(t, bounds, store, waker))),
             Go::Entry(_) => {
                 let Some(entry) = entry else { return };
+                if let Some(port) = crate::zen::plugins::native_route(&entry.plugin)
+                    .or_else(|| crate::zen::plugins::native_route(&entry.id))
+                {
+                    return self.drawer_go(native_go(port));
+                }
                 panel(Request { title: entry.title, book: open_book(), menu: Some(entry.id), ..Request::default() })
             }
             Go::Koreader => panel(Request { title: "KOReader".into(), book: open_book(), ..Request::default() }),
             Go::Menu(id, title) => {
+                if let Some(port) = crate::zen::plugins::native_route(id) {
+                    return self.drawer_go(native_go(port));
+                }
                 panel(Request { title: title.into(), menu: Some(id.into()), ..Request::default() })
             }
             Go::Plugin(_) => {
                 let Some((name, title)) = plugin else { return };
+                if let Some(port) = crate::zen::plugins::native_route(&name) {
+                    return self.drawer_go(native_go(port));
+                }
                 panel(Request { title, book: open_book(), plugin: Some(name), ..Request::default() })
             }
             Go::Home | Go::View(_) | Go::Search | Go::LastBook | Go::Rescan | Go::Recent(_) => {
@@ -518,6 +548,11 @@ impl App {
         let (store, waker) = (services.store.clone(), services.waker.clone());
         match what {
             Do::View(Tab::Online) => self.drawer_go(Go::Online),
+            Do::View(Tab::ZLibrary) => self.drawer_go(Go::ZLibrary),
+            Do::View(Tab::AnnasArchive) => self.drawer_go(Go::AnnasArchive),
+            Do::View(Tab::XRay) => self.drawer_go(Go::XRay),
+            Do::View(Tab::FileSync) => self.drawer_go(Go::FileSync),
+            Do::View(Tab::Manga) => self.drawer_go(Go::Manga),
             Do::View(Tab::Highlights) => self.drawer_go(Go::Highlights),
             Do::View(Tab::Stats) => self.drawer_go(Go::Stats),
             Do::View(Tab::Plugins) => self.drawer_go(Go::Plugins),
@@ -529,6 +564,31 @@ impl App {
             }
             Do::View(Tab::Custom(i)) => {
                 let Some(custom) = Config::load(&store).customs.get(usize::from(i)).cloned() else { return };
+                let native_target = match &custom.target {
+                    Target::Plugin(name) => crate::zen::plugins::native_route(name),
+                    Target::Menu(id) => crate::zen::plugins::native_route(id),
+                    Target::Action(id) => crate::zen::plugins::native_route(id),
+                    _ => None,
+                }
+                .or_else(|| match &custom.target {
+                    Target::Plugin(_) | Target::Menu(_) | Target::Action(_) => {
+                        crate::zen::plugins::native_route(&custom.title)
+                    }
+                    _ => None,
+                });
+                if let Some(port) = native_target {
+                    let go = match port {
+                        crate::zen::plugins::NativePort::ZLibrary => Go::ZLibrary,
+                        crate::zen::plugins::NativePort::AnnasArchive => Go::AnnasArchive,
+                        crate::zen::plugins::NativePort::KindleLibrary => Go::View(Tab::KindleLibrary),
+                        crate::zen::plugins::NativePort::Bookends => Go::Bookends,
+                        crate::zen::plugins::NativePort::SleepScreen => Go::SleepScreenSettings,
+                        crate::zen::plugins::NativePort::XRay => Go::XRay,
+                        crate::zen::plugins::NativePort::FileSync => Go::FileSync,
+                        crate::zen::plugins::NativePort::Rakuyomi => Go::Manga,
+                    };
+                    return self.drawer_go(go);
+                }
                 let mut request = Request { title: custom.title, book: open_book(), ..Request::default() };
                 match custom.target {
                     Target::Plugin(name) => request.plugin = Some(name),

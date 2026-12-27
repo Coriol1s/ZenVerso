@@ -220,6 +220,7 @@ impl Screen for Reader {
             Overlay::Footnote(note) => note.draw(cx),
             Overlay::RemoveBookmark(confirm) => confirm.draw(cx),
             Overlay::Install(sheet) => sheet.draw(cx),
+            Overlay::XRay(popup) => popup.draw(cx),
             Overlay::End(sheet) => sheet.draw(cx),
             Overlay::ImageViewer(_) => {}
         }
@@ -523,6 +524,7 @@ impl Screen for Reader {
         self.send_page_status();
         self.track_reading(Moment::now());
         self.sync_presented(Instant::now());
+        self.publish_xray_position();
     }
     fn set_covered(&mut self, covered: bool) {
         self.covered = covered;

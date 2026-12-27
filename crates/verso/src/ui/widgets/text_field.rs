@@ -32,6 +32,10 @@ impl TextField {
     pub fn value(&self) -> &str {
         &self.value
     }
+    pub fn set_value(&mut self, value: impl Into<String>) {
+        self.value = value.into();
+        self.cursor = self.value.len();
+    }
     pub fn place(&mut self, rect: Rect) {
         self.rect = rect;
     }

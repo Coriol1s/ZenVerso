@@ -1481,6 +1481,28 @@ impl App {
                 self.draw_sleep_title("Verso", "");
             }
         }
+        if !cfg!(test)
+            && let Some(services) = &self.services
+        {
+            let config = crate::zen::Config::load(&services.store);
+            if config.sleep_screen.enabled {
+                let ctx = crate::zen::sleep_screen::SleepContext::collect(
+                    &services.store,
+                    self.battery,
+                    config.clock_24h,
+                );
+                let mut hints = Vec::new();
+                let mut cx = DrawCx::new(
+                    &mut self.canvas,
+                    &mut self.text,
+                    &mut self.icons,
+                    &self.theme,
+                    self.l10n,
+                    &mut hints,
+                );
+                crate::zen::sleep_screen::draw_overlay(&mut cx, &config.sleep_screen, &ctx, bounds);
+            }
+        }
         self.diff.mark_canvas_as_baseline();
         self.kept_dirty = true;
     }

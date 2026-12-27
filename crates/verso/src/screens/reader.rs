@@ -453,6 +453,8 @@ enum Overlay {
     ImageViewer(Box<ImageViewer>),
     /// Installing a module a lookup offered.
     Install(Box<ModuleSheet>),
+    /// Spoiler-free X-Ray character/term popup.
+    XRay(Box<crate::screens::zen::xray::XRayPopup>),
 }
 impl Reader {
     /// The page shown, as a saved position.

@@ -586,6 +586,33 @@ impl Reader {
                     None => {}
                 }
             }
+            Overlay::XRay(popup) => {
+                if !matches!(g, Gesture::Move(_)) {
+                    cx.redraw();
+                }
+                match popup.on_gesture(&g, cx.theme) {
+                    Some(crate::screens::zen::xray::PopupEvent::Close) => {
+                        self.overlay = Overlay::None;
+                        self.selection.clear();
+                    }
+                    Some(crate::screens::zen::xray::PopupEvent::OpenBrowser) => {
+                        let pos = self.xray_position();
+                        self.overlay = Overlay::None;
+                        self.selection.clear();
+                        return Action::Push(Box::new(crate::screens::zen::xray::XRayScreen::new(
+                            cx.theme,
+                            self.screen,
+                            self.store.clone(),
+                            Some(pos),
+                        )));
+                    }
+                    Some(crate::screens::zen::xray::PopupEvent::FallbackDictionary(query)) => {
+                        self.overlay = Overlay::None;
+                        self.lookup(&query, Tab::Dictionary, cx);
+                    }
+                    None => {}
+                }
+            }
             Overlay::Install(sheet) => {
                 let before = sheet.visual_state();
                 let event = sheet.on_gesture(&g);

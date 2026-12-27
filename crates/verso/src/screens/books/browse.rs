@@ -185,6 +185,9 @@ impl Books {
             read.sort_unstable();
             return GroupView { books: read.into_iter().map(|(_, i)| i).collect(), in_series: true, ..empty };
         }
+        if self.navigation.browse == Browse::Kindle {
+            return empty;
+        }
         let Some(groups) = self.view_groups() else { return empty };
         let nav = &self.navigation;
         let browse = nav.browse;
@@ -209,7 +212,7 @@ impl Books {
     /// Inside a series, books keep series order and Sort is hidden.
     pub(super) fn in_series(&self) -> bool {
         let nav = &self.navigation;
-        if nav.browse == Browse::History {
+        if matches!(nav.browse, Browse::History | Browse::Kindle) {
             return true;
         }
         self.in_groups()
@@ -260,9 +263,19 @@ impl Books {
         if self.status_waiting() {
             return l10n.t("library-loading-states").into_owned();
         }
+        if self.navigation.browse == Browse::Kindle {
+            if let Some(msg) = self.kindle_status_text() {
+                return msg;
+            }
+            return format::browse_counted(Browse::Kindle, self.books.len(), l10n);
+        }
         if self.navigation.group.is_none() {
             let browse = self.navigation.browse;
-            let count = if matches!(browse, Browse::Books | Browse::History) { self.books.len() } else { self.tiles.len() };
+            let count = if matches!(browse, Browse::Books | Browse::History | Browse::Kindle) {
+                self.books.len()
+            } else {
+                self.tiles.len()
+            };
             if browse == Browse::Series
                 && let Some(last) = self.tiles.last().filter(|tile| tile.group.is_empty())
             {
@@ -295,6 +308,12 @@ impl Books {
         self.groups_empty_message_with(self.l10n)
     }
     pub(super) fn groups_empty_message_with(&self, l10n: L10n) -> String {
+        if self.navigation.browse == Browse::Kindle {
+            if let Some(msg) = self.kindle_empty_text() {
+                return msg;
+            }
+            return "No Kindle books found in /var/local/cc.db".to_owned();
+        }
         if self.scanning {
             return l10n.t("library-finding-books-ellipsis").into_owned();
         }

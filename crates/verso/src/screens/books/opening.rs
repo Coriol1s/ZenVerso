@@ -65,6 +65,10 @@ impl Books {
             cx.toast(error.clone(), None);
             return;
         }
+        if id.starts_with("cc:") {
+            self.open_kindle_book(&id, cx);
+            return;
+        }
         let Some(book) = self.reading_book(&id) else { return };
         if let Err(e) = self.open_book(book, cx.theme) {
             open_failed(&e, cx);

@@ -2,14 +2,17 @@
 //! highlights across books, online book search, and layout and setup.
 pub mod battery;
 pub mod details;
+pub mod filesync;
 pub mod highlights;
 pub mod launcher;
 pub mod networks;
 pub mod online;
 pub mod panel;
 pub mod plugins;
+pub mod rakuyomi;
 pub mod settings;
 pub mod setup;
+pub mod xray;
 
 use crate::geom::Rect;
 use crate::platform::{KeyAction, RefreshMode, Waker};

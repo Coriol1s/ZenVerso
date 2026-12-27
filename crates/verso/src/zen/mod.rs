@@ -2,18 +2,26 @@
 //! (`zen.json`), KOReader plugins (`host`, `plugins`), bringing over an
 //! existing Verso and ZenOS setup (`import`), and settings backups (`backup`).
 //! Its screens are in `screens/zen`.
+pub mod annas;
 pub mod backup;
 pub mod battery;
+pub mod bookends;
 pub mod collections;
 pub mod details;
+pub mod filesync;
 pub mod formats;
 pub mod host;
 pub mod import;
+pub mod kindle_lib;
 pub mod look;
 pub mod menu;
 pub mod network;
 pub mod plugins;
+pub mod rakuyomi;
+pub mod sleep_screen;
 pub mod sources;
+pub mod xray;
+pub mod zlibrary;
 
 /// The launcher script starts the app again on this exit code.
 pub const RESTART: i32 = verso_update::launcher::EXIT_RESTART;
@@ -38,6 +46,12 @@ pub enum Tab {
     Genres,
     Search,
     Online,
+    ZLibrary,
+    AnnasArchive,
+    KindleLibrary,
+    XRay,
+    FileSync,
+    Manga,
     Highlights,
     Stats,
     Plugins,
@@ -63,7 +77,7 @@ pub enum Tab {
     Custom(u8),
 }
 impl Tab {
-    pub const ALL: [Tab; 26] = [
+    pub const ALL: [Tab; 32] = [
         Tab::Home,
         Tab::Library,
         Tab::Books,
@@ -72,6 +86,12 @@ impl Tab {
         Tab::Genres,
         Tab::Search,
         Tab::Online,
+        Tab::ZLibrary,
+        Tab::AnnasArchive,
+        Tab::KindleLibrary,
+        Tab::XRay,
+        Tab::FileSync,
+        Tab::Manga,
         Tab::Highlights,
         Tab::Stats,
         Tab::Plugins,
@@ -101,6 +121,12 @@ impl Tab {
             Tab::Genres => "Genres",
             Tab::Search => "Search",
             Tab::Online => "Get books",
+            Tab::ZLibrary => "Z-Library",
+            Tab::AnnasArchive => "Anna's Archive",
+            Tab::KindleLibrary => "Kindle Library",
+            Tab::XRay => "X-Ray",
+            Tab::FileSync => "FileSync",
+            Tab::Manga => "Manga",
             Tab::Highlights => "Highlights",
             Tab::Stats => "Stats",
             Tab::Plugins => "Plugins",
@@ -132,6 +158,12 @@ impl Tab {
             Tab::Genres => Icon::Tags,
             Tab::Search => Icon::Search,
             Tab::Online => Icon::Globe,
+            Tab::ZLibrary => Icon::BookOpen,
+            Tab::AnnasArchive => Icon::Globe,
+            Tab::KindleLibrary => Icon::Library,
+            Tab::XRay => Icon::Search,
+            Tab::FileSync => Icon::Transfer,
+            Tab::Manga => Icon::Portrait,
             Tab::Highlights => Icon::Highlighter,
             Tab::Stats => Icon::Stats,
             Tab::Plugins => Icon::Plug,
@@ -496,10 +528,18 @@ struct Live {
     look: Look,
     swipe_up: SwipeUp,
     comic_flash: bool,
+    clock_24h: bool,
+    bookends: bookends::BookendsConfig,
 }
 static LIVE: std::sync::RwLock<Option<Live>> = std::sync::RwLock::new(None);
 fn live<T>(read: impl FnOnce(&Live) -> T) -> Option<T> {
     LIVE.read().unwrap_or_else(|e| e.into_inner()).as_ref().map(read)
+}
+pub fn bookends() -> Option<bookends::BookendsConfig> {
+    live(|l| l.bookends.clone())
+}
+pub fn clock_24h() -> bool {
+    live(|l| l.clock_24h) == Some(true)
 }
 /// The Library leaves this book's format out.
 pub fn is_hidden(path: &std::path::Path) -> bool {
@@ -641,6 +681,10 @@ pub struct Config {
     pub pinned: Vec<String>,
     /// The setup import ran or was turned down.
     pub import_offered: bool,
+    /// Native Bookends reader overlays.
+    pub bookends: bookends::BookendsConfig,
+    /// Native Customisable Sleep Screen overlays.
+    pub sleep_screen: sleep_screen::SleepScreenConfig,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -694,6 +738,8 @@ impl Default for Config {
             clock_24h: false,
             pinned: Vec::new(),
             import_offered: false,
+            bookends: bookends::BookendsConfig::default(),
+            sleep_screen: sleep_screen::SleepScreenConfig::default(),
         }
     }
 }
@@ -720,7 +766,18 @@ impl Config {
         config
     }
     fn publish(&self) {
-        let live = Live { hidden: self.hidden_formats.clone(), details: self.hidden_details.clone(), incognito: self.incognito, lockdown: self.lockdown, themes: self.themes, look: self.look.clone(), swipe_up: self.swipe_up, comic_flash: self.comic_flash };
+        let live = Live {
+            hidden: self.hidden_formats.clone(),
+            details: self.hidden_details.clone(),
+            incognito: self.incognito,
+            lockdown: self.lockdown,
+            themes: self.themes,
+            look: self.look.clone(),
+            swipe_up: self.swipe_up,
+            comic_flash: self.comic_flash,
+            clock_24h: self.clock_24h,
+            bookends: self.bookends.clone(),
+        };
         *LIVE.write().unwrap_or_else(|e| e.into_inner()) = Some(live);
     }
     pub fn tab_label(&self, tab: Tab) -> String {

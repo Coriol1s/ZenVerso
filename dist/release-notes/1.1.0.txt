@@ -1,0 +1,14 @@
+Eight KOReader plugins ported natively to Rust inside ZenVerso, with duplicate Lua plugin entries removed.
+
+## New
+- Z-Library: native `/eapi/` client with auto-discovered base URL, email/password or user ID/key sign-in (auto-importing existing credentials from `zenverso/data/koreader/`), search with language/format filters, Most Popular, Recommended, My Books, and background downloads into `Books/`. Available both in *Find books online* and as a standalone Search drawer entry.
+- Anna's Archive: native mirror-rotating scraper with language, format and sort filters, `/md5/` download resolver, optional supporter API key, and background downloads into `Books/`. Available both in *Find books online* and as a standalone Search drawer entry.
+- Kindle Virtual Library: pure-Rust read-only `/var/local/cc.db` browser under *Library view* → *Kindle Library*, with on-demand background caching (`zenverso/data/kindle-cache/`) via the on-device Kindle/kfxdedrm helper pipeline so native Kindle books open directly in Verso's reader.
+- Bookends: configurable header/footer tokens, inline icons and per-line reading progress bars drawn directly in Verso's reader pass (*Tools* → *Bookends*).
+- Customisable Sleep Screen: configurable cover, progress bar, reading stats, clock and battery overlays rendered directly when ZenVerso suspends (*Tools* → *Custom sleep screen*).
+- X-Ray: `xray_cache.json` compatible spoiler-free character, location, term, historical figure and timeline lookups with both an in-reader lookup popup and a full browse screen (*Tools* → *X-Ray*).
+- FileSync: embedded Rust HTTP wireless file manager for browsing and uploading files from an iPad or computer browser with on-screen IP + QR code, sleep inhibition, and strict protection of Kindle jailbreak/system/KOReader paths (*Files* → *FileSync*).
+- Rakuyomi: native manga catalog browser and CBZ chapter downloader (MangaDex + optional Suwayomi) wired to the *Manga* tab and *Search* drawer, opening chapters straight in Verso's comic reader.
+
+## Changed
+- Removed duplicate KOReader Lua entries for all 8 natively ported plugins from the Top Drawer, plugin browser, installed list, and shortcut pickers, and redirected any saved shortcuts directly to the native Rust screens.

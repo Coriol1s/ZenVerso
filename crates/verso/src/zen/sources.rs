@@ -16,6 +16,9 @@ static ARRIVED: AtomicBool = AtomicBool::new(false);
 pub fn take_arrived() -> bool {
     ARRIVED.swap(false, Ordering::AcqRel)
 }
+pub fn mark_arrived() {
+    ARRIVED.store(true, Ordering::Release);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -132,13 +135,19 @@ pub fn folder(store: &crate::store::Store) -> PathBuf {
     }
 }
 
-fn file_name(found: &Found) -> String {
-    let raw = if found.author.is_empty() { found.title.clone() } else { format!("{} - {}", found.title, found.author) };
+pub fn safe_file_name(title: &str, author: &str, ext: &str) -> String {
+    let raw = if author.is_empty() { title.to_owned() } else { format!("{title} - {author}") };
     let clean: String =
         raw.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { ' ' } else { c }).take(110).collect();
     let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
     let clean = clean.trim_matches('.').trim();
-    format!("{}.epub", if clean.is_empty() { "Book" } else { clean })
+    let ext = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    let ext = if ext.is_empty() || !ext.chars().all(|c| c.is_ascii_alphanumeric()) { "epub" } else { ext.as_str() };
+    format!("{}.{ext}", if clean.is_empty() { "Book" } else { clean })
+}
+
+fn file_name(found: &Found) -> String {
+    safe_file_name(&found.title, &found.author, "epub")
 }
 
 /// Downloads a book; it appears only once whole and readable.

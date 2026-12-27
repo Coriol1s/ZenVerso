@@ -21,6 +21,13 @@ pub enum Go {
     LastBook,
     Rescan,
     Online,
+    ZLibrary,
+    AnnasArchive,
+    XRay,
+    FileSync,
+    Manga,
+    Bookends,
+    SleepScreenSettings,
     Highlights,
     Stats,
     Plugins,
@@ -206,12 +213,16 @@ impl ZenMenu {
         let pinned = &self.config.pinned;
         let mut all: Vec<_> = plugins::installed(&self.store)
             .into_iter()
-            .filter(|p| p.enabled && !ELSEWHERE.contains(&p.name.as_str()))
+            .filter(|p| p.enabled && !ELSEWHERE.contains(&p.name.as_str()) && !plugins::is_native_port(&p.name))
             .map(|p| (p.name, p.title))
             .collect();
         let place = |name: &str| ORDER.iter().position(|o| *o == name).unwrap_or(ORDER.len());
         all.sort_by_key(|(name, title)| (place(name), title.to_lowercase()));
-        self.pinned = pinned.iter().filter_map(|name| all.iter().find(|(n, _)| n == name).cloned()).collect();
+        self.pinned = pinned
+            .iter()
+            .filter(|name| !plugins::is_native_port(name))
+            .filter_map(|name| all.iter().find(|(n, _)| n == name).cloned())
+            .collect();
         self.plugins = Some(all);
     }
     fn plugin(&self, name: &str) -> Option<usize> {
@@ -219,10 +230,14 @@ impl ZenMenu {
     }
 
     /// KOReader's entries in `tab`, or in one menu inside it: those of its
-    /// own that `own` knows, and every plugin's.
+    /// own that `own` knows, and every non-replaced plugin's.
     fn entries(&self, tab: &str, inside: Option<&str>, own: impl Fn(&Entry) -> Option<Item>) -> Vec<Item> {
         let here = |e: &&Entry| e.tab == tab && inside.map_or(e.inside != "more_tools", |m| e.inside == m);
         let from = |e: &Entry| {
+            // Never show a second (KOReader Lua) instance of any natively ported plugin.
+            if plugins::is_native_port(&e.plugin) || plugins::is_native_port(&e.id) || plugins::is_native_port(&e.title) {
+                return None;
+            }
             own(e).or_else(|| {
                 let skip = matches!(tab, "setting" | "filemanager_settings") && ELSEWHERE.contains(&e.plugin.as_str());
                 let at = self.menu.iter().position(|x| x == e)?;
@@ -249,6 +264,7 @@ impl ZenMenu {
                                 Tab::Languages,
                                 Tab::Collections,
                                 Tab::History,
+                                Tab::KindleLibrary,
                             ]
                             .map(view),
                         )
@@ -283,6 +299,7 @@ impl ZenMenu {
                 page("Library folders", PageId::LibraryFolders),
                 page("Covers", PageId::Covers),
                 page("Progress bars", PageId::ProgressBars).ends(),
+                go("FileSync (wireless file manager)", Go::FileSync),
                 item("Send books over Wi-Fi", Act::Do(DrawerEvent::Transfer)),
             ],
             GEAR => vec![
@@ -297,7 +314,12 @@ impl ZenMenu {
                 page("Language", PageId::Language),
                 page("Device", PageId::Advanced),
             ],
-            TOOLS => vec![go("Browse and install plugins", Go::Plugins)],
+            TOOLS => vec![
+                go("X-Ray", Go::XRay).more(),
+                go("Bookends", Go::Bookends).more(),
+                go("Custom sleep screen", Go::SleepScreenSettings).more().ends(),
+                go("Browse and install plugins", Go::Plugins),
+            ],
             MAIN => vec![
                 view(Tab::History),
                 go("Open last document", Go::LastBook).ends(),
@@ -355,6 +377,9 @@ impl ZenMenu {
                     rows.insert(1.min(rows.len()), item("Search in this book", Act::Do(DrawerEvent::Search)));
                 }
                 rows.push(go("Find books online", Go::Online));
+                rows.push(go("Z-Library", Go::ZLibrary));
+                rows.push(go("Anna's Archive", Go::AnnasArchive));
+                rows.push(go("Manga (Rakuyomi)", Go::Manga));
                 rows.push(page("My catalogs", PageId::Catalogs));
             }
             FILES => rows.extend(self.entries("filemanager_settings", None, |_| None)),

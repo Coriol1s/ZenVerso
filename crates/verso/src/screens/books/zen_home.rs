@@ -159,6 +159,11 @@ pub(super) struct ZenHome {
     /// When the clock's minute is over. A fixed moment: one worked out anew
     /// each time would always be a little ahead of the tick.
     minute_ends: Instant,
+    kindle_entries: Vec<crate::zen::kindle_lib::KindleEntry>,
+    kindle_loaded: bool,
+    kindle_error: Option<String>,
+    kindle_scan: Option<Job<anyhow::Result<Vec<crate::zen::kindle_lib::KindleEntry>>>>,
+    kindle_prep: Option<(crate::zen::kindle_lib::KindleEntry, Job<anyhow::Result<PathBuf>>)>,
 }
 impl ZenHome {
     pub fn new(store: &Store, waker: &crate::platform::Waker) -> Self {
@@ -183,6 +188,11 @@ impl ZenHome {
             favorites: HashSet::new(),
             minute: crate::update::unix_now() / 60,
             minute_ends: next_minute(),
+            kindle_entries: Vec::new(),
+            kindle_loaded: false,
+            kindle_error: None,
+            kindle_scan: None,
+            kindle_prep: None,
         };
         this.read_favorites(store);
         this
@@ -458,6 +468,7 @@ impl Books {
             }
             Browse::Languages => Tab::Languages,
             Browse::History => Tab::History,
+            Browse::Kindle => Tab::KindleLibrary,
             Browse::Collections => {
                 if self.navigation.group.as_deref() == Some(crate::zen::collections::FAVORITES) {
                     Tab::Favorites
@@ -990,6 +1001,7 @@ impl Books {
             Tab::Languages => Some(Browse::Languages),
             Tab::Collections => Some(Browse::Collections),
             Tab::History => Some(Browse::History),
+            Tab::KindleLibrary => Some(Browse::Kindle),
             _ => None,
         };
         if tab == Tab::Search {
@@ -1159,12 +1171,142 @@ impl Books {
         }
     }
     pub(super) fn zen_background(&mut self, cx: &mut EventCx) {
-        let Some(zen) = &mut self.zen else { return };
-        let Some(facts) = zen.job.as_ref().and_then(Job::take) else { return };
-        zen.job = None;
-        zen.facts = facts;
-        if self.reader.is_none() && self.is_home() {
+        let mut refresh_home = false;
+        let mut refresh_kindle = false;
+        let mut open_prepared: Option<(crate::zen::kindle_lib::KindleEntry, anyhow::Result<PathBuf>)> = None;
+        if let Some(zen) = &mut self.zen {
+            if let Some(facts) = zen.job.as_ref().and_then(Job::take) {
+                zen.job = None;
+                zen.facts = facts;
+                refresh_home = true;
+            }
+            if let Some(scan) = zen.kindle_scan.as_ref().and_then(Job::take) {
+                zen.kindle_scan = None;
+                zen.kindle_loaded = true;
+                match scan {
+                    Ok(entries) => {
+                        zen.kindle_entries = entries;
+                        zen.kindle_error = None;
+                    }
+                    Err(e) => {
+                        zen.kindle_entries.clear();
+                        zen.kindle_error = Some(crate::screens::zen::failed(&e));
+                    }
+                }
+                refresh_kindle = true;
+            }
+            if let Some(res) = zen.kindle_prep.as_ref().and_then(|(_, job)| job.take()) {
+                let (entry, _) = zen.kindle_prep.take().unwrap();
+                open_prepared = Some((entry, res));
+            }
+        }
+        if refresh_home && self.reader.is_none() && self.is_home() {
             self.refresh(cx.theme);
+            cx.redraw();
+        }
+        if refresh_kindle && self.reader.is_none() && self.navigation.browse == Browse::Kindle {
+            self.refresh(cx.theme);
+            cx.redraw();
+        }
+        if let Some((entry, res)) = open_prepared {
+            match res {
+                Ok(path) => {
+                    let mut book = entry.to_book(&self.store);
+                    book.path = path;
+                    if let Err(e) = self.open_book(book, cx.theme) {
+                        cx.toast(format!("Couldn't open {}: {e:#}", entry.title), None);
+                    } else {
+                        cx.refresh(self.screen, RefreshMode::Clean);
+                    }
+                }
+                Err(e) => {
+                    cx.toast(format!("Preparing {} failed: {}", entry.title, crate::screens::zen::failed(&e)), None);
+                }
+            }
+            cx.redraw();
+        }
+    }
+
+    pub(super) fn kindle_books(&mut self) -> Vec<Book> {
+        let Some(zen) = &mut self.zen else { return Vec::new() };
+        if !zen.kindle_loaded && zen.kindle_scan.is_none() {
+            let waker = self.worker.waker();
+            zen.kindle_scan = Some(Job::start(&waker, crate::zen::kindle_lib::scan_default));
+        }
+        let entries = zen.kindle_entries.clone();
+        let mut books = Vec::with_capacity(entries.len());
+        for entry in &entries {
+            let book = entry.to_book(&self.store);
+            // Seed progress bar from Kindle's cc.db `p_percentFinished` when Verso has no state yet.
+            self.states.entry(book.id.clone()).or_insert_with(|| {
+                let mut state = crate::store::BookState::default();
+                let bp = (entry.percent_finished * 100.0).round() as u32;
+                state.progress = bp.min(10_000);
+                state.finished = entry.percent_finished >= 99.5;
+                state.last_opened = entry.last_access;
+                state
+            });
+            books.push(book);
+        }
+        books
+    }
+
+    pub(super) fn kindle_status_text(&self) -> Option<String> {
+        let zen = self.zen.as_ref()?;
+        if let Some((entry, _)) = &zen.kindle_prep {
+            return Some(format!("Preparing {}…", entry.title));
+        }
+        if zen.kindle_scan.is_some() {
+            return Some("Reading Kindle catalog…".to_owned());
+        }
+        None
+    }
+
+    pub(super) fn kindle_empty_text(&self) -> Option<String> {
+        let zen = self.zen.as_ref()?;
+        if zen.kindle_scan.is_some() {
+            return Some("Reading /var/local/cc.db…".to_owned());
+        }
+        zen.kindle_error.clone()
+    }
+
+    pub(super) fn open_kindle_book(&mut self, id: &str, cx: &mut EventCx) {
+        let entry = self.zen.as_ref().and_then(|z| z.kindle_entries.iter().find(|e| e.book_id() == id).cloned());
+        let Some(entry) = entry else { return };
+        if entry.open_mode == crate::zen::kindle_lib::OpenMode::Unavailable {
+            cx.toast("This book isn't downloaded on the Kindle yet", None);
+            return;
+        }
+        if let Some(cached) = crate::zen::kindle_lib::fresh_cached_epub(&self.store, &entry) {
+            let mut book = entry.to_book(&self.store);
+            book.path = cached;
+            if let Err(e) = self.open_book(book, cx.theme) {
+                cx.toast(format!("Couldn't open {}: {e:#}", entry.title), None);
+            }
+            return;
+        }
+        if entry.open_mode == crate::zen::kindle_lib::OpenMode::Direct
+            && let Some(src) = &entry.source_path
+            && src.is_file()
+        {
+            let mut book = entry.to_book(&self.store);
+            book.path = src.clone();
+            if let Err(e) = self.open_book(book, cx.theme) {
+                cx.toast(format!("Couldn't open {}: {e:#}", entry.title), None);
+            }
+            return;
+        }
+        if let Some(zen) = &mut self.zen {
+            if zen.kindle_prep.is_some() {
+                cx.toast("Already preparing a Kindle book…", None);
+                return;
+            }
+            let (store, waker, e_clone) = (self.store.clone(), self.worker.waker(), entry.clone());
+            cx.toast(format!("Preparing {}…", entry.title), None);
+            zen.kindle_prep = Some((
+                entry,
+                Job::start(&waker, move || crate::zen::kindle_lib::prepare_book(&store, &e_clone)),
+            ));
             cx.redraw();
         }
     }

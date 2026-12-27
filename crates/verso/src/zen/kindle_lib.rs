@@ -1,0 +1,908 @@
+//! Kindle Virtual Library (Option A):
+//! - Native pure-Rust **read-only** SQLite 3 reader for `/var/local/cc.db`
+//!   (plus optional `-wal` overlay) so we browse Kindle titles, authors,
+//!   covers, and reading positions with zero C dependencies and without
+//!   needing Amazon's custom ICU collation.
+//! - On-device preparation pipeline (matching `kaikozlov/kindle.koplugin`)
+//!   that caches readable copies in `zenverso/data/kindle-cache/` using
+//!   `kindle-helper`, `kfxdedrm`, or the Kindle's Java runtime on first open
+//!   of an uncached KFX/DRM book. Never modifies `/var/local/cc.db` or
+//!   `/mnt/us/koreader/`.
+use crate::library::{Book, Cover, Metadata, Stamp};
+use crate::store::Store;
+use crate::zen::host;
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+pub const DEFAULT_CC_DB: &str = "/var/local/cc.db";
+const CACHE_DIR_NAME: &str = "kindle-cache";
+const CONVERTER_VERSION: u32 = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenMode {
+    /// Already readable directly by Verso (DRM-free EPUB/PDF/MOBI/FB2/etc.).
+    Direct,
+    /// Needs on-device conversion/decryption to a cached EPUB in `kindle-cache/`.
+    Convert,
+    /// Cloud-only (no local file) or unsupported format.
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct KindleEntry {
+    pub uuid: String,
+    pub title: String,
+    pub authors: String,
+    pub source_path: Option<PathBuf>,
+    pub thumbnail_path: Option<PathBuf>,
+    pub mime_type: String,
+    pub cde_key: String,
+    pub is_drm: bool,
+    /// Reading progress in `0.0..=100.0` from `p_percentFinished`.
+    pub percent_finished: f32,
+    pub last_access: u64,
+    pub size_bytes: u64,
+    pub open_mode: OpenMode,
+}
+
+impl KindleEntry {
+    pub fn book_id(&self) -> String {
+        format!("cc:{}", self.uuid)
+    }
+
+    /// Converts this catalog entry into a Verso `Book` for display in the
+    /// native Library view (uses cached EPUB path when ready).
+    pub fn to_book(&self, store: &Store) -> Book {
+        let path = fresh_cached_epub(store, self)
+            .or_else(|| self.source_path.clone())
+            .unwrap_or_else(|| cache_epub_path(store, &self.uuid));
+        let stamp = std::fs::metadata(&path)
+            .map(|m| Stamp {
+                size: m.len(),
+                modified_secs: m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_secs()),
+                modified_nanos: 0,
+            })
+            .unwrap_or(Stamp { size: self.size_bytes, modified_secs: self.last_access, modified_nanos: 0 });
+        let id = self.book_id();
+        Book {
+            id: id.clone(),
+            annotation_id: id.clone(),
+            legacy_id: id,
+            path,
+            stamp,
+            metadata: Metadata {
+                title: self.title.clone(),
+                authors: self.authors.clone(),
+                ..Metadata::default()
+            },
+            cover: Cover::default(),
+            fingerprint: String::new(),
+            fingerprint_attempted: false,
+            error: None,
+            available: self.open_mode != OpenMode::Unavailable,
+            metadata_pending: false,
+            drm_protected: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct CacheMeta {
+    version: u32,
+    uuid: String,
+    source_path: String,
+    source_size: u64,
+    source_mtime: u64,
+    cde_key: String,
+}
+
+pub fn cc_db_path() -> PathBuf {
+    std::env::var_os("VERSO_CC_DB").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(DEFAULT_CC_DB))
+}
+
+pub fn cache_dir(store: &Store) -> PathBuf {
+    store.root().join(CACHE_DIR_NAME)
+}
+
+fn sanitize_uuid(uuid: &str) -> String {
+    let clean: String =
+        uuid.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).collect();
+    if clean.is_empty() { "unknown".to_owned() } else { clean }
+}
+
+pub fn cache_epub_path(store: &Store, uuid: &str) -> PathBuf {
+    cache_dir(store).join(format!("{}.epub", sanitize_uuid(uuid)))
+}
+
+fn cache_meta_path(store: &Store, uuid: &str) -> PathBuf {
+    cache_dir(store).join(format!("{}.json", sanitize_uuid(uuid)))
+}
+
+fn source_sig(path: &Path) -> Option<(u64, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    Some((meta.len(), mtime))
+}
+
+/// Returns the cached EPUB path if it exists and matches the current source file.
+pub fn fresh_cached_epub(store: &Store, entry: &KindleEntry) -> Option<PathBuf> {
+    let epub = cache_epub_path(store, &entry.uuid);
+    if !epub.is_file() {
+        return None;
+    }
+    let meta_raw = std::fs::read(cache_meta_path(store, &entry.uuid)).ok()?;
+    let meta: CacheMeta = serde_json::from_slice(&meta_raw).ok()?;
+    if meta.version != CONVERTER_VERSION {
+        return None;
+    }
+    let src = entry.source_path.as_deref()?;
+    let (size, mtime) = source_sig(src)?;
+    (meta.source_size == size && meta.source_mtime == mtime).then_some(epub)
+}
+
+/// Clears all prepared books in `zenverso/data/kindle-cache/`.
+pub fn clear_cache(store: &Store) -> Result<usize> {
+    let dir = cache_dir(store);
+    if !dir.exists() {
+        return Ok(0);
+    }
+    let mut removed = 0usize;
+    for entry in std::fs::read_dir(&dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_file() {
+            std::fs::remove_file(&path)?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+/// Scans `/var/local/cc.db` (or `$VERSO_CC_DB`) strictly read-only.
+pub fn scan_default() -> Result<Vec<KindleEntry>> {
+    scan_db(&cc_db_path())
+}
+
+pub fn scan_db(path: &Path) -> Result<Vec<KindleEntry>> {
+    ensure!(path.is_file(), "Kindle catalog not found at {}", path.display());
+    let db = SqliteReadOnly::open(path).with_context(|| format!("reading {}", path.display()))?;
+    let (cols, rows) = db.read_table("Entries").context("reading Entries table from cc.db")?;
+    let col_idx = |name: &str| cols.iter().position(|c| c.eq_ignore_ascii_case(name));
+
+    let i_uuid = col_idx("p_uuid");
+    let i_loc = col_idx("p_location");
+    let i_title = col_idx("p_titles_0_nominal");
+    let i_coll = col_idx("p_titles_0_collation");
+    let i_credits = col_idx("j_credits");
+    let i_mime = col_idx("p_mimeType");
+    let i_cde = col_idx("p_cdeKey");
+    let i_drm = col_idx("p_isDRMProtected");
+    let i_disk = col_idx("p_diskUsage");
+    let i_size = col_idx("p_contentSize");
+    let i_type = col_idx("p_type");
+    let i_visible = col_idx("p_isVisibleInHome");
+    let i_archived = col_idx("p_isArchived");
+    let i_thumb = col_idx("p_thumbnail");
+    let i_pct = col_idx("p_percentFinished");
+    let i_access = col_idx("p_lastAccess");
+
+    fn get(row: &[SqlVal], idx: Option<usize>) -> Option<&SqlVal> {
+        row.get(idx?)
+    }
+
+    let mut entries = Vec::new();
+    for row in rows {
+        if let Some(v) = get(&row, i_type)
+            && v.as_str() != Some("Entry:Item")
+        {
+            continue;
+        }
+        if let Some(v) = get(&row, i_visible)
+            && v.as_i64() != Some(1)
+        {
+            continue;
+        }
+        if let Some(v) = get(&row, i_archived)
+            && v.as_i64().unwrap_or(0) != 0
+        {
+            continue;
+        }
+        let mime = get(&row, i_mime).and_then(SqlVal::as_str).unwrap_or("").to_owned();
+        if !matches!(
+            mime.as_str(),
+            "application/x-kfx-ebook"
+                | "application/x-mobipocket-ebook"
+                | "application/vnd.amazon.ebook"
+                | "application/epub+zip"
+                | "application/pdf"
+        ) {
+            continue;
+        }
+        let uuid = get(&row, i_uuid).and_then(SqlVal::as_str).unwrap_or("").trim().to_owned();
+        if uuid.is_empty() {
+            continue;
+        }
+        let loc_str = get(&row, i_loc).and_then(SqlVal::as_str).unwrap_or("").trim();
+        let source_path = (!loc_str.is_empty()).then(|| PathBuf::from(loc_str));
+        let title = get(&row, i_title)
+            .and_then(SqlVal::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| get(&row, i_coll).and_then(SqlVal::as_str))
+            .unwrap_or("Untitled")
+            .trim()
+            .to_owned();
+        let authors = parse_credits(get(&row, i_credits).and_then(SqlVal::as_str).unwrap_or(""));
+        let cde_key = get(&row, i_cde).and_then(SqlVal::as_str).unwrap_or("").to_owned();
+        let is_drm = get(&row, i_drm).and_then(SqlVal::as_i64).unwrap_or(0) == 1
+            || get(&row, i_drm).and_then(SqlVal::as_str) == Some("1");
+        let size_bytes = get(&row, i_disk)
+            .and_then(SqlVal::as_i64)
+            .or_else(|| get(&row, i_size).and_then(SqlVal::as_i64))
+            .unwrap_or(0)
+            .max(0) as u64;
+        let thumb_str = get(&row, i_thumb).and_then(SqlVal::as_str).unwrap_or("").trim();
+        let thumbnail_path = (!thumb_str.is_empty()).then(|| PathBuf::from(thumb_str));
+        let percent_finished = get(&row, i_pct).and_then(SqlVal::as_f64).unwrap_or(0.0).clamp(0.0, 100.0) as f32;
+        let last_access = get(&row, i_access).and_then(SqlVal::as_i64).unwrap_or(0).max(0) as u64;
+
+        let open_mode = classify_open_mode(&mime, is_drm, source_path.as_deref());
+        entries.push(KindleEntry {
+            uuid,
+            title,
+            authors,
+            source_path,
+            thumbnail_path,
+            mime_type: mime,
+            cde_key,
+            is_drm,
+            percent_finished,
+            last_access,
+            size_bytes,
+            open_mode,
+        });
+    }
+
+    entries.sort_by_key(|a| a.title.to_lowercase());
+    Ok(entries)
+}
+
+fn classify_open_mode(mime: &str, is_drm: bool, source: Option<&Path>) -> OpenMode {
+    let Some(path) = source else { return OpenMode::Unavailable };
+    if path.as_os_str().is_empty() {
+        return OpenMode::Unavailable;
+    }
+    match mime {
+        "application/x-kfx-ebook" => OpenMode::Convert,
+        "application/epub+zip" | "application/pdf" if !is_drm => OpenMode::Direct,
+        "application/x-mobipocket-ebook" | "application/vnd.amazon.ebook" => {
+            if is_drm {
+                OpenMode::Convert
+            } else {
+                OpenMode::Direct
+            }
+        }
+        _ => OpenMode::Unavailable,
+    }
+}
+
+fn parse_credits(json_str: &str) -> String {
+    if json_str.trim().is_empty() {
+        return String::new();
+    }
+    if let Ok(serde_json::Value::Array(arr)) = serde_json::from_str::<serde_json::Value>(json_str) {
+        let names: Vec<String> = arr
+            .iter()
+            .filter_map(|item| {
+                item.get("name")
+                    .and_then(|n| n.get("display"))
+                    .and_then(|d| d.as_str())
+                    .or_else(|| item.get("display").and_then(|d| d.as_str()))
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            })
+            .collect();
+        if !names.is_empty() {
+            return names.join(", ");
+        }
+    }
+    String::new()
+}
+
+/// Prepares a readable copy of `entry` for Verso's reader:
+/// 1. Returns immediately if already cached and up to date, or if DRM-free & directly readable.
+/// 2. Otherwise invokes the on-device `kindle-helper` / `kfxdedrm` / Java helper pipeline
+///    to convert and cache an EPUB under `zenverso/data/kindle-cache/`.
+pub fn prepare_book(store: &Store, entry: &KindleEntry) -> Result<PathBuf> {
+    if let Some(cached) = fresh_cached_epub(store, entry) {
+        return Ok(cached);
+    }
+    let src = entry.source_path.as_deref().context("book is cloud-only and not downloaded on this Kindle")?;
+    ensure!(src.exists(), "book file not found on device: {}", src.display());
+
+    if entry.open_mode == OpenMode::Direct {
+        return Ok(src.to_path_buf());
+    }
+    ensure!(entry.open_mode == OpenMode::Convert, "this Kindle format cannot be opened");
+
+    let dir = cache_dir(store);
+    std::fs::create_dir_all(&dir)?;
+    let out = cache_epub_path(store, &entry.uuid);
+    let tmp = dir.join(format!(".{}.epub.part", sanitize_uuid(&entry.uuid)));
+    let _ = std::fs::remove_file(&tmp);
+
+    run_conversion_pipeline(store, src, &tmp, &dir)?;
+    ensure!(tmp.is_file(), "conversion helper finished without creating an EPUB");
+    std::fs::rename(&tmp, &out)?;
+
+    if let Some((size, mtime)) = source_sig(src) {
+        let meta = CacheMeta {
+            version: CONVERTER_VERSION,
+            uuid: entry.uuid.clone(),
+            source_path: src.to_string_lossy().into_owned(),
+            source_size: size,
+            source_mtime: mtime,
+            cde_key: entry.cde_key.clone(),
+        };
+        if let Ok(bytes) = serde_json::to_vec_pretty(&meta) {
+            let _ = crate::store::atomic_bytes(&cache_meta_path(store, &entry.uuid), &bytes);
+        }
+    }
+    Ok(out)
+}
+
+/// Runs the on-device KFX/DRM conversion pipeline matching `kaikozlov/kindle.koplugin`:
+/// 1. `kindle-helper convert --input <src> --output <out> --cache-dir <dir>`
+///    (looked up read-only in `zenverso/data/koreader/plugins/kindle.koplugin/` or
+///    `/mnt/us/koreader/plugins/kindle.koplugin/` or `$ZEN_KINDLE_HELPER`).
+/// 2. Fallback to native `kfxdedrm` extractor (`/mnt/us/extensions/kfxdedrm/bin/` or
+///    `/mnt/us/extensions/kfxdedrm-scriptlet/bin/`) combined with on-device Java
+///    (`/usr/java/bin/java` or `/usr/java/bin/cvm`) when present.
+fn run_conversion_pipeline(store: &Store, input: &Path, output: &Path, cache: &Path) -> Result<()> {
+    if let Some(helper) = find_kindle_helper(store) {
+        let out = Command::new(&helper)
+            .args([
+                "convert",
+                "--input",
+                &input.to_string_lossy(),
+                "--output",
+                &output.to_string_lossy(),
+                "--cache-dir",
+                &cache.to_string_lossy(),
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .with_context(|| format!("starting {}", helper.display()))?;
+        if out.status.success() && output.is_file() {
+            return Ok(());
+        }
+        // Check JSON response on stdout from kindle-helper.
+        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+            if val.get("ok").and_then(|v| v.as_bool()) == Some(true) && output.is_file() {
+                return Ok(());
+            }
+            if let Some(msg) = val.get("message").and_then(|v| v.as_str()) {
+                bail!("Kindle helper: {msg}");
+            }
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        bail!("Kindle helper failed: {}", stderr.trim());
+    }
+
+    if let Some(kfxdedrm) = find_kfxdedrm_bin() {
+        let mut cmd = Command::new(&kfxdedrm);
+        cmd.arg(input).arg(output).stdin(Stdio::null());
+        if let Some(java) = find_kindle_java() {
+            cmd.env("KINDLE_JAVA", java);
+        }
+        let out = cmd.output().with_context(|| format!("starting {}", kfxdedrm.display()))?;
+        if out.status.success() && output.is_file() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        bail!("kfxdedrm failed: {}", stderr.trim());
+    }
+
+    bail!(
+        "no on-device KFX converter found (install kindle.koplugin's kindle-helper or kfxdedrm in /mnt/us/extensions/kfxdedrm/bin/)"
+    )
+}
+
+fn find_kindle_helper(store: &Store) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(env_path) = std::env::var_os("ZEN_KINDLE_HELPER") {
+        candidates.push(PathBuf::from(env_path));
+    }
+    candidates.push(store.root().join("kindle-helper"));
+    candidates.push(host::home(store).join("plugins/kindle.koplugin/kindle-helper"));
+    if let Some(ko) = host::koreader() {
+        candidates.push(ko.join("plugins/kindle.koplugin/kindle-helper"));
+    }
+    if let Some(root) = crate::store::storage_root() {
+        candidates.push(root.join("koreader/plugins/kindle.koplugin/kindle-helper"));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn find_kfxdedrm_bin() -> Option<PathBuf> {
+    let root = crate::store::storage_root().unwrap_or_else(|| PathBuf::from("/mnt/us"));
+    let candidates = [
+        root.join("extensions/kfxdedrm/bin/kfxdedrm"),
+        root.join("extensions/kfxdedrm-scriptlet/bin/kfxdedrm"),
+    ];
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn find_kindle_java() -> Option<PathBuf> {
+    let candidates = [PathBuf::from("/usr/java/bin/java"), PathBuf::from("/usr/java/bin/cvm")];
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+// ============================================================================
+// Pure-Rust read-only SQLite 3 binary file reader (supports B-tree table pages,
+// overflow chains, and optional `-wal` write-ahead log frames).
+// ============================================================================
+
+#[derive(Clone, Debug, PartialEq)]
+enum SqlVal {
+    Null,
+    Int(i64),
+    Float(f64),
+    Text(String),
+    Blob(Vec<u8>),
+}
+
+impl SqlVal {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            SqlVal::Text(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+    fn as_i64(&self) -> Option<i64> {
+        match self {
+            SqlVal::Int(n) => Some(*n),
+            SqlVal::Float(f) => Some(*f as i64),
+            SqlVal::Text(s) => s.trim().parse().ok(),
+            _ => None,
+        }
+    }
+    fn as_f64(&self) -> Option<f64> {
+        match self {
+            SqlVal::Float(f) => Some(*f),
+            SqlVal::Int(n) => Some(*n as f64),
+            SqlVal::Text(s) => s.trim().parse().ok(),
+            _ => None,
+        }
+    }
+}
+
+struct SqliteReadOnly {
+    data: Vec<u8>,
+    page_size: usize,
+    usable_size: usize,
+    wal_pages: HashMap<u32, Vec<u8>>,
+}
+
+impl SqliteReadOnly {
+    fn open(path: &Path) -> Result<Self> {
+        let data = std::fs::read(path)?;
+        ensure!(data.len() >= 100 && &data[..16] == b"SQLite format 3\0", "not a valid SQLite 3 database");
+        let raw_ps = u16::from_be_bytes([data[16], data[17]]);
+        let page_size = if raw_ps == 1 { 65536 } else { usize::from(raw_ps) };
+        ensure!(page_size >= 512 && page_size.is_power_of_two(), "invalid SQLite page size");
+        let reserved = usize::from(data[20]);
+        let usable_size = page_size.saturating_sub(reserved);
+        ensure!(usable_size >= 480, "invalid SQLite usable page size");
+
+        let wal_path = PathBuf::from(format!("{}-wal", path.display()));
+        let wal_pages = if wal_path.is_file() {
+            read_wal_frames(&wal_path, page_size).unwrap_or_default()
+        } else {
+            HashMap::new()
+        };
+        Ok(Self { data, page_size, usable_size, wal_pages })
+    }
+
+    fn page(&self, num: u32) -> Result<&[u8]> {
+        ensure!(num >= 1, "SQLite page 0 is invalid");
+        if let Some(p) = self.wal_pages.get(&num) {
+            return Ok(p.as_slice());
+        }
+        let start = (num as usize - 1).checked_mul(self.page_size).context("page offset overflow")?;
+        let end = start.checked_add(self.page_size).context("page end overflow")?;
+        self.data.get(start..end).ok_or_else(|| anyhow!("SQLite page {num} out of bounds"))
+    }
+
+    fn read_table(&self, table_name: &str) -> Result<(Vec<String>, Vec<Vec<SqlVal>>)> {
+        // Page 1 is always `sqlite_master` (`type, name, tbl_name, rootpage, sql`).
+        let master_rows = self.scan_table_btree(1)?;
+        let mut root_page: Option<u32> = None;
+        let mut create_sql: Option<String> = None;
+        for row in master_rows {
+            let kind = row.first().and_then(SqlVal::as_str).unwrap_or("");
+            let name = row.get(1).and_then(SqlVal::as_str).unwrap_or("");
+            if kind.eq_ignore_ascii_case("table") && name.eq_ignore_ascii_case(table_name) {
+                root_page = row.get(3).and_then(SqlVal::as_i64).and_then(|n| u32::try_from(n).ok());
+                create_sql = row.get(4).and_then(SqlVal::as_str).map(str::to_owned);
+                break;
+            }
+        }
+        let root = root_page.with_context(|| format!("table `{table_name}` not found"))?;
+        let sql = create_sql.with_context(|| format!("CREATE TABLE SQL missing for `{table_name}`"))?;
+        let columns = parse_create_table_columns(&sql);
+        let rows = self.scan_table_btree(root)?;
+        Ok((columns, rows))
+    }
+
+    fn scan_table_btree(&self, page_num: u32) -> Result<Vec<Vec<SqlVal>>> {
+        let mut out = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+        self.visit_table_page(page_num, &mut visited, &mut out)?;
+        Ok(out)
+    }
+
+    fn visit_table_page(
+        &self,
+        page_num: u32,
+        visited: &mut std::collections::HashSet<u32>,
+        out: &mut Vec<Vec<SqlVal>>,
+    ) -> Result<()> {
+        if !visited.insert(page_num) {
+            return Ok(());
+        }
+        let page = self.page(page_num)?;
+        let hdr = if page_num == 1 { 100 } else { 0 };
+        let page_type = *page.get(hdr).context("truncated B-tree page")?;
+        let cell_count = u16::from_be_bytes([page[hdr + 3], page[hdr + 4]]) as usize;
+        match page_type {
+            0x05 => {
+                // Table B-tree interior page
+                let right_child = u32::from_be_bytes([page[hdr + 8], page[hdr + 9], page[hdr + 10], page[hdr + 11]]);
+                let ptr_start = hdr + 12;
+                let mut children = Vec::with_capacity(cell_count + 1);
+                for i in 0..cell_count {
+                    let off = ptr_start + i * 2;
+                    let cell_off = u16::from_be_bytes([page[off], page[off + 1]]) as usize;
+                    if cell_off + 4 <= page.len() {
+                        let left = u32::from_be_bytes([
+                            page[cell_off],
+                            page[cell_off + 1],
+                            page[cell_off + 2],
+                            page[cell_off + 3],
+                        ]);
+                        children.push(left);
+                    }
+                }
+                children.push(right_child);
+                for child in children {
+                    self.visit_table_page(child, visited, out)?;
+                }
+            }
+            0x0d => {
+                // Table B-tree leaf page
+                let ptr_start = hdr + 8;
+                let x = self.usable_size.saturating_sub(35);
+                let m = ((self.usable_size.saturating_sub(12)) * 32 / 255).saturating_sub(23);
+                for i in 0..cell_count {
+                    let off = ptr_start + i * 2;
+                    let Some(cell_bytes) = page.get(off..off + 2) else { continue };
+                    let cell_off = u16::from_be_bytes([cell_bytes[0], cell_bytes[1]]) as usize;
+                    if cell_off >= page.len() {
+                        continue;
+                    }
+                    let slice = &page[cell_off..];
+                    let Some((payload_len_u64, n1)) = read_varint(slice) else { continue };
+                    let Some((_rowid, n2)) = read_varint(&slice[n1..]) else { continue };
+                    let p = payload_len_u64 as usize;
+                    let body = &slice[n1 + n2..];
+                    let payload = if p <= x {
+                        body.get(..p).map(|b| b.to_vec())
+                    } else {
+                        let k = m + ((p - m) % self.usable_size.saturating_sub(4));
+                        let local = if k <= x { k } else { m };
+                        self.assemble_overflow(body, local, p).ok()
+                    };
+                    if let Some(payload) = payload
+                        && let Ok(row) = parse_record(&payload)
+                    {
+                        out.push(row);
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn assemble_overflow(&self, body: &[u8], local: usize, total: usize) -> Result<Vec<u8>> {
+        ensure!(body.len() >= local + 4, "truncated overflow pointer");
+        let mut buf = Vec::with_capacity(total);
+        buf.extend_from_slice(&body[..local]);
+        let mut next = u32::from_be_bytes([body[local], body[local + 1], body[local + 2], body[local + 3]]);
+        let chunk_cap = self.usable_size.saturating_sub(4);
+        let mut hops = 0usize;
+        while buf.len() < total && next != 0 && hops < 4096 {
+            hops += 1;
+            let ov = self.page(next)?;
+            next = u32::from_be_bytes([ov[0], ov[1], ov[2], ov[3]]);
+            let take = (total - buf.len()).min(chunk_cap);
+            ensure!(4 + take <= ov.len(), "truncated overflow page");
+            buf.extend_from_slice(&ov[4..4 + take]);
+        }
+        ensure!(buf.len() == total, "incomplete overflow payload");
+        Ok(buf)
+    }
+}
+
+/// Reads committed frames from a SQLite WAL file (if present and matching
+/// `page_size`).
+fn read_wal_frames(wal_path: &Path, page_size: usize) -> Result<HashMap<u32, Vec<u8>>> {
+    let wal = std::fs::read(wal_path)?;
+    if wal.len() < 32 {
+        return Ok(HashMap::new());
+    }
+    let magic = u32::from_be_bytes([wal[0], wal[1], wal[2], wal[3]]);
+    if magic != 0x377f_0682 && magic != 0x377f_0683 {
+        return Ok(HashMap::new());
+    }
+    let wal_ps = u32::from_be_bytes([wal[8], wal[9], wal[10], wal[11]]) as usize;
+    if wal_ps != page_size {
+        return Ok(HashMap::new());
+    }
+    let salt1 = &wal[16..20];
+    let salt2 = &wal[20..24];
+    let frame_size = 24 + page_size;
+    let mut committed = HashMap::new();
+    let mut pending: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut pos = 32;
+    while pos + frame_size <= wal.len() {
+        let hdr = &wal[pos..pos + 24];
+        if &hdr[8..12] != salt1 || &hdr[12..16] != salt2 {
+            break;
+        }
+        let pgno = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+        let db_size = u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
+        let page_bytes = wal[pos + 24..pos + frame_size].to_vec();
+        if pgno >= 1 {
+            pending.push((pgno, page_bytes));
+        }
+        if db_size > 0 {
+            for (p, bytes) in pending.drain(..) {
+                committed.insert(p, bytes);
+            }
+        }
+        pos += frame_size;
+    }
+    Ok(committed)
+}
+
+fn read_varint(bytes: &[u8]) -> Option<(u64, usize)> {
+    let mut value: u64 = 0;
+    for (i, &b) in bytes.iter().take(9).enumerate() {
+        if i == 8 {
+            value = (value << 8) | u64::from(b);
+            return Some((value, 9));
+        }
+        value = (value << 7) | u64::from(b & 0x7f);
+        if b & 0x80 == 0 {
+            return Some((value, i + 1));
+        }
+    }
+    None
+}
+
+fn parse_record(payload: &[u8]) -> Result<Vec<SqlVal>> {
+    let (hdr_len_u64, mut pos) = read_varint(payload).context("record header varint")?;
+    let hdr_len = hdr_len_u64 as usize;
+    ensure!(hdr_len <= payload.len() && hdr_len >= pos, "invalid record header length");
+    let mut serials = Vec::new();
+    while pos < hdr_len {
+        let (st, n) = read_varint(&payload[pos..hdr_len]).context("serial type varint")?;
+        serials.push(st);
+        pos += n;
+    }
+    let mut data_pos = hdr_len;
+    let mut values = Vec::with_capacity(serials.len());
+    for st in serials {
+        let val = match st {
+            0 => SqlVal::Null,
+            1 => {
+                let b = take_bytes(payload, &mut data_pos, 1)?;
+                SqlVal::Int(i64::from(b[0] as i8))
+            }
+            2 => {
+                let b = take_bytes(payload, &mut data_pos, 2)?;
+                SqlVal::Int(i64::from(i16::from_be_bytes([b[0], b[1]])))
+            }
+            3 => {
+                let b = take_bytes(payload, &mut data_pos, 3)?;
+                let sign = if b[0] & 0x80 != 0 { 0xff } else { 0x00 };
+                SqlVal::Int(i64::from(i32::from_be_bytes([sign, b[0], b[1], b[2]])))
+            }
+            4 => {
+                let b = take_bytes(payload, &mut data_pos, 4)?;
+                SqlVal::Int(i64::from(i32::from_be_bytes([b[0], b[1], b[2], b[3]])))
+            }
+            5 => {
+                let b = take_bytes(payload, &mut data_pos, 6)?;
+                let sign = if b[0] & 0x80 != 0 { 0xff } else { 0x00 };
+                SqlVal::Int(i64::from_be_bytes([sign, sign, b[0], b[1], b[2], b[3], b[4], b[5]]))
+            }
+            6 => {
+                let b = take_bytes(payload, &mut data_pos, 8)?;
+                SqlVal::Int(i64::from_be_bytes(b.try_into().unwrap()))
+            }
+            7 => {
+                let b = take_bytes(payload, &mut data_pos, 8)?;
+                SqlVal::Float(f64::from_be_bytes(b.try_into().unwrap()))
+            }
+            8 => SqlVal::Int(0),
+            9 => SqlVal::Int(1),
+            10 | 11 => SqlVal::Null,
+            n if n >= 12 && n % 2 == 0 => {
+                let len = ((n - 12) / 2) as usize;
+                let b = take_bytes(payload, &mut data_pos, len)?;
+                SqlVal::Blob(b.to_vec())
+            }
+            n if n >= 13 && n % 2 == 1 => {
+                let len = ((n - 13) / 2) as usize;
+                let b = take_bytes(payload, &mut data_pos, len)?;
+                SqlVal::Text(String::from_utf8_lossy(b).into_owned())
+            }
+            _ => SqlVal::Null,
+        };
+        values.push(val);
+    }
+    Ok(values)
+}
+
+fn take_bytes<'a>(buf: &'a [u8], pos: &mut usize, len: usize) -> Result<&'a [u8]> {
+    let end = pos.checked_add(len).context("record overflow")?;
+    let slice = buf.get(*pos..end).context("truncated record field")?;
+    *pos = end;
+    Ok(slice)
+}
+
+/// Extracts ordered column names from a `CREATE TABLE ... (col1 TYPE, col2 TYPE, ...)` DDL.
+fn parse_create_table_columns(sql: &str) -> Vec<String> {
+    let Some(open) = sql.find('(') else { return Vec::new() };
+    let Some(close) = sql.rfind(')') else { return Vec::new() };
+    if close <= open {
+        return Vec::new();
+    }
+    let body = &sql[open + 1..close];
+    let mut cols = Vec::new();
+    let mut depth = 0i32;
+    let mut in_quote: Option<char> = None;
+    let mut start = 0usize;
+    for (i, ch) in body.char_indices() {
+        if let Some(q) = in_quote {
+            if ch == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' | '`' => in_quote = Some(ch),
+            '(' => depth += 1,
+            ')' => depth = (depth - 1).max(0),
+            ',' if depth == 0 => {
+                push_col(&mut cols, &body[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    push_col(&mut cols, &body[start..]);
+    cols
+}
+
+fn push_col(cols: &mut Vec<String>, raw: &str) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    for kw in ["PRIMARY ", "UNIQUE ", "FOREIGN ", "CHECK ", "CONSTRAINT "] {
+        if upper.starts_with(kw) {
+            return;
+        }
+    }
+    let name = if let Some(rest) = trimmed.strip_prefix('"') {
+        rest.split('"').next().unwrap_or("")
+    } else if let Some(rest) = trimmed.strip_prefix('`') {
+        rest.split('`').next().unwrap_or("")
+    } else if let Some(rest) = trimmed.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        trimmed.split_whitespace().next().unwrap_or("")
+    };
+    if !name.is_empty() {
+        cols.push(name.to_owned());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_create_table_columns_and_credits() {
+        let ddl = "CREATE TABLE Entries (p_uuid TEXT PRIMARY KEY, \"p_titles_0_nominal\" TEXT, j_credits TEXT, p_percentFinished REAL, CHECK (p_uuid != ''))";
+        let cols = parse_create_table_columns(ddl);
+        assert_eq!(cols, vec!["p_uuid", "p_titles_0_nominal", "j_credits", "p_percentFinished"]);
+
+        let authors = parse_credits(r#"[{"name":{"display":"Frank Herbert"},"kind":"Author"},{"name":{"display":"Brian Herbert"}}]"#);
+        assert_eq!(authors, "Frank Herbert, Brian Herbert");
+    }
+
+    #[test]
+    fn reads_real_sqlite_cc_db_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("cc.db");
+        let status = Command::new("python3")
+            .args([
+                "-c",
+                r#"
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+con.execute("""
+CREATE TABLE Entries (
+    p_uuid TEXT PRIMARY KEY,
+    p_type TEXT,
+    p_isVisibleInHome INTEGER,
+    p_isArchived INTEGER,
+    p_location TEXT,
+    p_titles_0_nominal TEXT,
+    p_titles_0_collation TEXT,
+    j_credits TEXT,
+    p_mimeType TEXT,
+    p_cdeKey TEXT,
+    p_isDRMProtected INTEGER,
+    p_diskUsage INTEGER,
+    p_contentSize INTEGER,
+    p_thumbnail TEXT,
+    p_percentFinished REAL,
+    p_lastAccess INTEGER
+)
+""")
+con.execute("""
+INSERT INTO Entries VALUES (
+    'u-1', 'Entry:Item', 1, 0, '/mnt/us/documents/Dune.kfx', 'Dune', 'dune',
+    '[{"name":{"display":"Frank Herbert"},"kind":"Author"}]',
+    'application/x-kfx-ebook', 'B000DUNE', 1, 123456, 123456,
+    '/mnt/us/system/thumbnails/dune.jpg', 42.5, 1700000000
+)
+""")
+con.execute("""
+INSERT INTO Entries VALUES (
+    'u-2', 'Entry:Item', 1, 1, '/mnt/us/documents/Archived.kfx', 'Archived', 'archived',
+    '[]', 'application/x-kfx-ebook', 'B000ARCH', 1, 100, 100, '', 0.0, 0
+)
+""")
+con.commit()
+con.close()
+"#,
+                &db_path.to_string_lossy(),
+            ])
+            .status();
+        if !status.is_ok_and(|s| s.success()) {
+            return;
+        }
+        let entries = scan_db(&db_path).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].uuid, "u-1");
+        assert_eq!(entries[0].title, "Dune");
+        assert_eq!(entries[0].authors, "Frank Herbert");
+        assert_eq!(entries[0].open_mode, OpenMode::Convert);
+        assert!((entries[0].percent_finished - 42.5).abs() < 0.01);
+        assert_eq!(entries[0].thumbnail_path.as_deref(), Some(Path::new("/mnt/us/system/thumbnails/dune.jpg")));
+    }
+}

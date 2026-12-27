@@ -95,6 +95,63 @@ fn switched(home: &Path) -> (Vec<String>, Vec<PathBuf>) {
     (off, extra)
 }
 
+/// Native Rust replacements for KOReader plugins so ZenVerso never shows two
+/// instances of any ported plugin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativePort {
+    ZLibrary,
+    AnnasArchive,
+    KindleLibrary,
+    Bookends,
+    SleepScreen,
+    XRay,
+    FileSync,
+    Rakuyomi,
+}
+
+/// Maps a KOReader plugin folder name, repo name, or menu ID to its native
+/// Rust replacement inside ZenVerso.
+pub fn native_route(raw: &str) -> Option<NativePort> {
+    let key = raw.trim().to_ascii_lowercase();
+    let key = key.strip_suffix(".koplugin").unwrap_or(&key);
+    let compact: String = key.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    if compact.is_empty() {
+        return None;
+    }
+    if compact == "zlib" || compact.contains("zlibrary") {
+        return Some(NativePort::ZLibrary);
+    }
+    if compact == "annas" || compact.contains("annasarchive") || compact.contains("annaarchive") {
+        return Some(NativePort::AnnasArchive);
+    }
+    if compact == "kindle" || compact.starts_with("kindlelib") || compact.starts_with("kindlevirtual") {
+        return Some(NativePort::KindleLibrary);
+    }
+    if compact.contains("bookends") {
+        return Some(NativePort::Bookends);
+    }
+    if compact.contains("sleepscreen") {
+        return Some(NativePort::SleepScreen);
+    }
+    if compact.contains("xray") {
+        return Some(NativePort::XRay);
+    }
+    if compact.contains("filesync") || compact.contains("wirelessfilemanager") {
+        return Some(NativePort::FileSync);
+    }
+    if compact.contains("rakuyomi") {
+        return Some(NativePort::Rakuyomi);
+    }
+    None
+}
+
+/// True if a KOReader plugin folder/entry is natively replaced in ZenVerso and
+/// must be hidden from KOReader plugin lists and menus.
+pub fn is_native_port(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    low == "zenos" || low == "zen_ui" || native_route(&low).is_some()
+}
+
 pub fn installed(store: &Store) -> Vec<Installed> {
     let home = host::home(store);
     let (off, extra) = switched(&home);
@@ -109,8 +166,8 @@ pub fn installed(store: &Store) -> Vec<Installed> {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let file = entry.file_name().to_string_lossy().into_owned();
             let Some(name) = file.strip_suffix(".koplugin") else { continue };
-            // ZenVerso is the shell itself; the first folder wins a shared name.
-            if name == "zenos" || name == "zen_ui" || found.iter().any(|p| p.name == name) {
+            // ZenVerso replaces these natively; never list duplicate Lua plugins.
+            if is_native_port(name) || found.iter().any(|p| p.name == name) {
                 continue;
             }
             let path = entry.path();
@@ -118,8 +175,12 @@ pub fn installed(store: &Store) -> Vec<Installed> {
                 continue;
             }
             let source = std::fs::read_to_string(path.join("_meta.lua")).unwrap_or_default();
+            let title = meta(&source, "fullname").unwrap_or_else(|| name.to_owned());
+            if is_native_port(&title) {
+                continue;
+            }
             found.push(Installed {
-                title: meta(&source, "fullname").unwrap_or_else(|| name.to_owned()),
+                title,
                 description: meta(&source, "description").unwrap_or_default(),
                 receipt: std::fs::read(path.join(RECEIPT)).ok().and_then(|b| serde_json::from_slice(&b).ok()),
                 enabled: !off.iter().any(|o| o == name),
@@ -152,7 +213,8 @@ pub fn browse(words: &str) -> Result<Vec<Listed>> {
         &[("q", query.trim()), ("sort", "stars"), ("per_page", "100")],
         LIST_LIMIT,
     )?;
-    Ok(serde_json::from_slice::<Found>(&bytes).context("GitHub's plugin list")?.items)
+    let items = serde_json::from_slice::<Found>(&bytes).context("GitHub's plugin list")?.items;
+    Ok(items.into_iter().filter(|p| !is_native_port(p.name())).collect())
 }
 
 #[derive(Default, Deserialize)]
@@ -321,5 +383,28 @@ mod tests {
         let evil = zip_of(&[("x.koplugin/main.lua", ""), ("../evil.lua", "")]);
         assert!(unpack(&evil, dir.path(), "x", &receipt()).is_err());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+    #[test]
+    fn hides_and_routes_all_eight_native_ports() {
+        let cases = [
+            ("zlibrary", NativePort::ZLibrary),
+            ("Z-Library Search", NativePort::ZLibrary),
+            ("annasarchive.koplugin", NativePort::AnnasArchive),
+            ("koplugin-annas-archive", NativePort::AnnasArchive),
+            ("kindle", NativePort::KindleLibrary),
+            ("bookends", NativePort::Bookends),
+            ("custom_sleep_screen", NativePort::SleepScreen),
+            ("xray", NativePort::XRay),
+            ("koreader-xray-plugin", NativePort::XRay),
+            ("filesync", NativePort::FileSync),
+            ("rakuyomi", NativePort::Rakuyomi),
+        ];
+        for (name, expected) in cases {
+            assert!(is_native_port(name), "should hide {name}");
+            assert_eq!(native_route(name), Some(expected));
+        }
+        assert!(!is_native_port("wallabag"));
+        assert!(!is_native_port("kindle-ssh"));
+        assert_eq!(native_route("wallabag"), None);
     }
 }

@@ -56,9 +56,11 @@ pub enum Browse {
     Collections,
     /// Books opened, the last one first.
     History,
+    /// Native Kindle library read from `/var/local/cc.db`.
+    Kindle,
 }
 impl Browse {
-    pub const ALL: [Browse; 9] = [
+    pub const ALL: [Browse; 10] = [
         Browse::Folders,
         Browse::Books,
         Browse::Authors,
@@ -68,6 +70,7 @@ impl Browse {
         Browse::Languages,
         Browse::Collections,
         Browse::History,
+        Browse::Kindle,
     ];
     /// Its part of a place (`collections::group_place`), which
     /// `library-navigation.json` saves: never change one. Screens show
@@ -83,6 +86,7 @@ impl Browse {
             Browse::Languages => "Languages",
             Browse::Collections => "Collections",
             Browse::History => "History",
+            Browse::Kindle => "Kindle",
         }
     }
 }
@@ -244,7 +248,7 @@ impl Groups {
     /// The groups `browse` lists; none for Folders and All books.
     pub fn view(&self, browse: Browse) -> &[Group] {
         match browse {
-            Browse::Folders | Browse::Books | Browse::History => &[],
+            Browse::Folders | Browse::Books | Browse::History | Browse::Kindle => &[],
             Browse::Authors => &self.authors,
             Browse::Series => &self.series,
             Browse::Genres => &self.genres,

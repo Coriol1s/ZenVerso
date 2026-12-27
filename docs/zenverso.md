@@ -26,10 +26,10 @@ Paths below start at `crates/verso/src/` unless they begin with `dist/`, `script
 
 | File | What it does |
 | --- | --- |
-| `mod.rs` | `Config` = `zen.json`, and its types: `Tab`, `Widget`, `Do` (what a button does), `Launch` (Launcher item or folder), `Custom`/`Target` (shortcuts), `Preset`, `Schedule`, `Lockdown`, `Source` (where a Home strip's books come from), `Goals`, `Theme` and `Tone` (reader themes). `LIVE` is a copy that code without a `Store` reads: `is_hidden(path)`, `incognito()`, `lockdown()`, `tone(dark)` |
+| `mod.rs` | `Config` = `zen.json`, and its types: `Tab`, `Widget`, `Do` (what a button does), `Launch` (Launcher item or folder), `Custom`/`Target` (shortcuts), `Preset`, `Schedule`, `Lockdown`, `Source` (where a Home strip's books come from), `Goals`, `Theme` and `Tone` (reader themes), `BookendsConfig`, `SleepScreenConfig`. `LIVE` is a copy that code without a `Store` reads: `is_hidden(path)`, `incognito()`, `lockdown()`, `tone(dark)`, `bookends()`, `clock_24h()` |
 | `host.rs` | Starts KOReader for a `Request` (a plugin, a menu entry, a book, or only its menu layout), moves pixels, touches and the book's place |
 | `menu.rs` | `menu.tsv`: which tab KOReader puts each plugin in. `learn` asks KOReader for it in the background when plugins or `filemanager_menu_order.lua` changed |
-| `plugins.rs` | Installed plugins, the GitHub catalogue, install, update, remove |
+| `plugins.rs` | Installed plugins, the GitHub catalogue, install, update, remove, plus `NativePort` / `native_route` / `is_native_port` deduplication hiding Lua copies of natively ported plugins |
 | `import.rs` | Bringing over Verso, ZenOS and KOReader |
 | `backup.rs` | Backups, and swapping a restored or imported setup in at the next start |
 | `collections.rs` | Collections: `Shelves` = `zen-collections.json`; reads KOReader's `collection.lua` |
@@ -38,12 +38,21 @@ Paths below start at `crates/verso/src/` unless they begin with `dist/`, `script
 | `battery.rs` | `battery.jsonl` and the drain worked out from it |
 | `formats.rs` | Which formats count as one kind for *Formats to show* |
 | `network.rs` | Wi-Fi networks through `dist/kindle/host/network.lua` |
-| `sources.rs` | Get books: Project Gutenberg and the Internet Archive |
+| `sources.rs` | Get books: Project Gutenberg and the Internet Archive, plus shared download arrival signaling (`mark_arrived`, `safe_file_name`) |
+| `zlibrary.rs` | Native Z-Library `/eapi/` client (`zen-zlibrary.json`), domain auto-discovery, email/password or `remix_userid`/`remix_userkey` auth, read-only credential auto-import from `zenverso/data/koreader/`, search/popular/recommended/my books, atomic downloads into `Books/` |
+| `annas.rs` | Native Anna's Archive scraper (`zen-annas.json`), mirror rotation/fallback, language/format/sort filters, `/md5/` resolver, optional supporter API key, atomic downloads into `Books/` |
+| `kindle_lib.rs` | Pure-Rust read-only SQLite 3 + WAL reader for `/var/local/cc.db`, plus background on-device `kindle-helper` / Java / `kfxdedrm` conversion cache in `zenverso/data/kindle-cache/` |
+| `bookends.rs` | Configurable header/footer token engine (`BookendsConfig`), inline `[icon=name]` tokens, and per-line progress bars drawn inside the reader render pass |
+| `sleep_screen.rs` | Customisable sleep screen layout and overlay renderer (`SleepScreenConfig`) hooked into `App::draw_sleep_screen` |
+| `xray.rs` | `xray_cache.json` (`schema_version: "1.0"`, compatible with `ultimatejimmy/xray.koplugin`) reader/writer and live reading-position spoiler filter |
+| `filesync.rs` | Embedded Rust HTTP/1.1 wireless file manager (`FileSyncServer`) for `/mnt/us` with sleep inhibition, firewall management, and hard-coded `PROTECTED_PREFIXES` path guardrails |
+| `rakuyomi.rs` | Native manga catalog client (`zen-rakuyomi.json`, MangaDex API v5 + optional Suwayomi) and CBZ chapter packer (`ComicInfo.xml` RTL metadata) opening straight in Verso's comic reader |
 
 ### Screens: `screens/zen/`
 
-`settings.rs` (the settings window: every place is a `Place`, `rows()` builds its list),
-`networks.rs`, `details.rs`, `battery.rs`, `launcher.rs`, `online.rs`, `highlights.rs`, `plugins.rs`,
+`settings.rs` (the settings window: every place is a `Place`, `rows()` builds its list, including `Bookends`, `SleepScreen` and `KindleLib`),
+`networks.rs`, `details.rs`, `battery.rs`, `launcher.rs`, `online.rs` (`All | Z-Library | Anna's | Catalogs` tabs plus standalone Z-Library / Anna's entry points), `highlights.rs`, `plugins.rs`,
+`xray.rs` (`XRayPopup` + `XRayScreen`), `filesync.rs` (`FileSyncScreen` with IP + QR code + live log), `rakuyomi.rs` (`RakuyomiScreen` with auto-open on download),
 `setup.rs` (import and backups), `panel.rs` (KOReader inside the app). `mod.rs` has the shared
 `Page` (title, list, pager) and `Job` (one task on its own thread, taken in `on_background`).
 
@@ -51,13 +60,15 @@ Paths below start at `crates/verso/src/` unless they begin with `dist/`, `script
 
 | File | What was added |
 | --- | --- |
-| `screens/top_drawer/zen.rs` | The nine-tab menu. `list()` builds each tab, `entries()` puts plugins from `menu.tsv` in it, `launcher()` the Launcher. `Go` is where an entry leads |
-| `app/drawer.rs` | `drawer_go` and `run(Do)` open what an entry or button stands for; `zen_schedule` sets light and night mode by the clock |
+| `screens/top_drawer/zen.rs` | The nine-tab menu. `list()` builds each tab (filtering out natively ported Lua plugins so no plugin appears twice), `entries()` puts remaining plugins from `menu.tsv` in it, `launcher()` the Launcher. `Go` is where an entry leads |
+| `app/drawer.rs` | `drawer_go` and `run(Do)` open native ports and redirect legacy `Target::Plugin`/`Menu`/`Action` shortcuts matching ported plugins; `zen_schedule` sets light and night mode by the clock |
+| `app.rs` | `draw_sleep_screen` hooks `zen::sleep_screen::draw` (disabled under `cfg!(test)`) |
 | `screens/books/zen_home.rs` | Home's widgets, the tab bar, `open_tab`, cover marks, a view per tab |
-| `screens/books/browse.rs`, `library/groups.rs` | The views Languages, Collections and History; series folders (`fold_series`) |
+| `screens/books/browse.rs`, `refreshing.rs`, `opening.rs`, `library/groups.rs` | The views Languages, Collections, History and `Browse::Kindle` (async `/var/local/cc.db` scan + background KFX/DRM cache job); series folders (`fold_series`) |
 | `screens/books/actions.rs` | Edit details and collections in a held book's menu |
 | `screens/reader/pages.rs` | The page browser |
-| `screens/reader/draw.rs` | Reader themes (`tones`) |
+| `screens/reader/draw.rs` | Reader themes (`tones`) and Bookends overlay (`zen::bookends::draw`, disabled under `cfg!(test)`) |
+| `screens/reader/lookup.rs`, `reader.rs`, `screen.rs`, `gesture.rs`, `lifecycle.rs` | In-reader `Overlay::XRay` lookup popup and live position tracking for spoiler-free X-Ray |
 | `gfx/icons.rs` | The reader's own icons over the bundled ones |
 | `library/collections.rs`, `library/search.rs` | Hidden formats left out |
 | `store.rs`, `store/position.rs` | Incognito: no last-opened time, no statistics |
@@ -91,8 +102,10 @@ the framebuffer (a shared file), the input (a Unix datagram socket) and the devi
 | --- | --- |
 | `zenverso/verso.sh`, `zenverso/verso`, `zenverso/host/` | Launcher, program, plugin host |
 | `zenverso/data/settings.json` | Verso's settings |
-| `zenverso/data/zen.json` | Everything `Config` holds |
+| `zenverso/data/zen.json` | Everything `Config` holds (including Bookends and Sleep Screen configs) |
 | `zenverso/data/zen-collections.json`, `zen-details.json` | Collections, corrected details |
+| `zenverso/data/zen-zlibrary.json`, `zen-annas.json`, `zen-rakuyomi.json` | Native Z-Library, Anna's Archive and Rakuyomi state |
+| `zenverso/data/kindle-cache/`, `zenverso/data/xray/` | Cached Kindle Library conversions and X-Ray caches |
 | `zenverso/data/library.json`, `books/<id>.json` | Library index, a book's position and state |
 | `zenverso/data/wallpaper.jpg`, `folder-covers/<folder name>.jpg` | Wallpaper and folder pictures |
 | `zenverso/data/battery.jsonl` | Battery history |
@@ -137,5 +150,5 @@ Releases are not signed: trust rests on HTTPS and this repository.
 - ZenOS's pinned pages are Verso's bookmarks; the page browser can show only those.
 - Not ported: accent colours (colour screens only), writing details into the EPUB, and replacing a
   book's cover.
-- KFX, AZW3 and copy-protected books are not read.
+- Native Kindle KFX/DRM books require the on-device `kindle-helper` / `kfxdedrm` pipeline on first open to cache a readable EPUB in `zenverso/data/kindle-cache/`.
 - Highlights made in KOReader and here are separate files; import copies KOReader's over.

@@ -184,6 +184,9 @@ impl Reader {
         self.page_status = None;
         self.cache.reset(self.cache.generation);
         self.worker.send(Command::Close);
+        if !cfg!(test) {
+            crate::zen::xray::set_reading_position(None);
+        }
         Ok(())
     }
 }

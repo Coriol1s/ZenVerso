@@ -402,6 +402,37 @@ impl Client {
         read(response, limit)
     }
 
+    /// POSTs URL-encoded `form` with extra headers and returns the answer
+    /// whatever its status (no redirects), so JSON APIs can inspect error bodies.
+    pub fn post_form_answer(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        form: &[(&str, &str)],
+        limit: u64,
+    ) -> Result<Answer, FetchError> {
+        let mut request = self.configure(self.agent.post(url), false);
+        request = request.config().max_redirects(0).build();
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        answer(request.send_form(form.iter().copied()), limit)
+    }
+
+    /// GETs `url` with extra headers, following redirects, and returns the
+    /// answer whatever its status. Use only when headers carry no secret that
+    /// must stay on one origin.
+    pub fn get_headers_follow(&self, url: &str, headers: &[(&str, &str)], limit: u64) -> Result<Answer, FetchError> {
+        let response = call_get_with_retry(|| {
+            let mut request = self.configure(self.agent.get(url), false);
+            for (name, value) in headers {
+                request = request.header(*name, *value);
+            }
+            request.call()
+        });
+        answer(response, limit)
+    }
+
     /// GETs `url` with extra request headers and returns the answer
     /// whatever its status. Redirects are not followed: a 3xx comes back as
     /// an answer, because ureq strips only `Authorization` on a redirect
