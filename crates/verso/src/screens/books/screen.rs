@@ -515,6 +515,7 @@ impl Screen for Books {
             Some(Overlay::Name(sheet)) => sheet.draw(cx),
             Some(Overlay::Offer(offer)) => offer.draw(cx),
             Some(Overlay::Crash(sheet)) => sheet.draw(cx),
+            Some(Overlay::KindleImport(sheet)) => sheet.draw(cx),
             Some(Overlay::Jump(_)) | None => {}
         }
         if !self.thumbnails.requests.is_empty() {
@@ -584,6 +585,13 @@ impl Screen for Books {
                 self.submit_name(cx);
             }
             cx.redraw();
+            return true;
+        }
+        if matches!(self.overlay, Some(Overlay::KindleImport(_))) {
+            if matches!(input, TextInput::Dismiss) {
+                self.overlay = None;
+                cx.redraw();
+            }
             return true;
         }
         if matches!(self.overlay, Some(Overlay::Confirm(_))) || self.carrying() {

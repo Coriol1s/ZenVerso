@@ -174,6 +174,59 @@ pub fn download(found: &Found, dir: &Path) -> Result<PathBuf> {
     Ok(to)
 }
 
+/// Registers a newly downloaded or imported book file into Verso's library
+/// index immediately (when the library worker is running) and returns a `Book`
+/// ready to open in the reader.
+pub fn register_in_library(
+    store: &crate::store::Store,
+    path: &Path,
+    fallback_title: &str,
+    fallback_author: &str,
+) -> Option<crate::library::Book> {
+    use crate::library::{format::BookFormat, intake};
+    let format = BookFormat::from_path(path)?;
+    let bytes = std::fs::read(path).ok()?;
+    let mut hasher = intake::Hasher::new();
+    hasher.update(&bytes);
+    let fingerprint = hasher.finish();
+    let mut metadata = intake::read_book_metadata(path, format).unwrap_or_default();
+    if metadata.title.trim().is_empty() && !fallback_title.trim().is_empty() {
+        metadata.title = fallback_title.trim().to_owned();
+    }
+    if metadata.authors.trim().is_empty() && !fallback_author.trim().is_empty() {
+        metadata.authors = fallback_author.trim().to_owned();
+    }
+    let mut book = intake::library_book(path, metadata, fingerprint).ok()?;
+    match intake::add_book(store, book.clone()) {
+        Ok(indexed) if !indexed.id.is_empty() => Some(indexed),
+        _ => {
+            if book.id.is_empty() {
+                book.id = book.legacy_id.clone();
+                book.annotation_id = book.legacy_id.clone();
+            }
+            Some(book)
+        }
+    }
+}
+
+/// Finds an already-imported/downloaded file in the library index by path,
+/// indexing it on the fly if it is already on disk in `Books/`.
+pub fn find_in_library(
+    store: &crate::store::Store,
+    path: &Path,
+    fallback_title: &str,
+    fallback_author: &str,
+) -> Option<crate::library::Book> {
+    let normalized = crate::library::collections::normalize(path);
+    if let Some(found) = store.library().books.into_iter().find(|b| b.available && b.path == normalized) {
+        return Some(found);
+    }
+    if path.is_file() {
+        return register_in_library(store, path, fallback_title, fallback_author);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

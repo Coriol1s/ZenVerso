@@ -32,6 +32,7 @@ use crate::gfx::Icon;
 use crate::screens::top_drawer::Tile;
 use crate::store::Store;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// A tab in the bar under Home and Library.
@@ -320,7 +321,7 @@ pub const DETAILS: [(&str, &str); 7] = [
     ("file", "File"),
     ("stats", "Reading statistics"),
 ];
-/// The icons a shortcut can have.
+/// The icons a shortcut can have (legacy index table kept for `Custom::icon`).
 pub const ICONS: [Icon; 16] = [
     Icon::Pin,
     Icon::BookOpen,
@@ -339,6 +340,92 @@ pub const ICONS: [Icon; 16] = [
     Icon::Moon,
     Icon::List,
 ];
+
+/// Full built-in icon palette available for customizing any tab, control,
+/// launcher button, or shortcut. Each entry is `(stable_key, label, Icon)`.
+pub const ICON_CHOICES: &[(&str, &str, Icon)] = &[
+    ("zen_home", "Home (Zen)", Icon::ZenHome),
+    ("home", "Home", Icon::Home),
+    ("zen_library", "Library (Zen)", Icon::ZenLibrary),
+    ("library", "Library", Icon::Library),
+    ("shelves", "Bookshelf", Icon::Shelves),
+    ("book_open", "Open book", Icon::BookOpen),
+    ("authors", "Authors", Icon::Authors),
+    ("series", "Series", Icon::Series),
+    ("tags", "Tags / Genres", Icon::Tags),
+    ("search", "Search", Icon::Search),
+    ("zen_search", "Search (Zen)", Icon::ZenSearch),
+    ("globe", "Globe / Web", Icon::Globe),
+    ("transfer", "Transfer / FileSync", Icon::Transfer),
+    ("portrait", "Manga / Portrait", Icon::Portrait),
+    ("landscape", "Landscape", Icon::Landscape),
+    ("highlighter", "Highlights", Icon::Highlighter),
+    ("bookmark", "Bookmark", Icon::Bookmark),
+    ("bookmark_filled", "Bookmark (filled)", Icon::BookmarkFilled),
+    ("pin", "Pin", Icon::Pin),
+    ("pin_off", "Pin off / Incognito", Icon::PinOff),
+    ("stats", "Reading stats", Icon::Stats),
+    ("bar_chart", "Bar chart", Icon::BarChart),
+    ("plug", "Plugins", Icon::Plug),
+    ("launcher", "Launcher", Icon::Launcher),
+    ("zen_gear", "Settings (Zen)", Icon::ZenGear),
+    ("settings", "Settings", Icon::Settings),
+    ("zen_tools", "Tools", Icon::ZenTools),
+    ("zen_controls", "Controls", Icon::ZenControls),
+    ("zen_files", "Files", Icon::ZenFiles),
+    ("folder", "Folder", Icon::Folder),
+    ("folder_plus", "New folder", Icon::FolderPlus),
+    ("folder_input", "Import folder", Icon::FolderInput),
+    ("clipboard_paste", "Clipboard / To read", Icon::ClipboardPaste),
+    ("list", "List / History", Icon::List),
+    ("menu", "Menu", Icon::Menu),
+    ("layout", "Layout", Icon::Layout),
+    ("check", "Checkmark", Icon::Check),
+    ("square_check", "Checkbox / Status", Icon::SquareCheck),
+    ("flame", "Flame / Streak", Icon::Flame),
+    ("zen_flame", "Flame (Zen)", Icon::ZenFlame),
+    ("sun", "Sun / Light", Icon::Sun),
+    ("zen_sun", "Sun (Zen)", Icon::ZenSun),
+    ("moon", "Moon / Dark mode", Icon::Moon),
+    ("zen_sleep", "Sleep (Zen)", Icon::ZenSleep),
+    ("power", "Power", Icon::Power),
+    ("zen_wifi", "Wi-Fi (Zen)", Icon::ZenWifi),
+    ("wifi", "Wi-Fi", Icon::Wifi),
+    ("bluetooth", "Bluetooth", Icon::Bluetooth),
+    ("sync", "Sync", Icon::Sync),
+    ("refresh", "Refresh", Icon::Refresh),
+    ("camera", "Camera / Screenshot", Icon::Camera),
+    ("terminal", "Terminal / SSH", Icon::Terminal),
+    ("battery", "Battery", Icon::Battery),
+    ("info", "Info", Icon::Info),
+    ("crop", "Crop", Icon::Crop),
+    ("rotate", "Rotate", Icon::Rotate),
+    ("zen_exit", "Exit (Zen)", Icon::ZenExit),
+    ("zen_restart", "Restart (Zen)", Icon::ZenRestart),
+];
+
+pub fn icon_by_key(key: &str) -> Option<Icon> {
+    ICON_CHOICES.iter().find(|(k, _, _)| *k == key).map(|(_, _, icon)| *icon)
+}
+
+pub fn do_icon_key(d: Do) -> String {
+    match d {
+        Do::View(Tab::Custom(i)) => format!("custom:{i}"),
+        Do::View(tab) => serde_json::to_value(tab)
+            .ok()
+            .and_then(|v| v.as_str().map(|s| format!("tab:{s}")))
+            .unwrap_or_else(|| format!("tab:{tab:?}")),
+        Do::Tile(tile) => serde_json::to_value(tile)
+            .ok()
+            .and_then(|v| v.as_str().map(|s| format!("tile:{s}")))
+            .unwrap_or_else(|| format!("tile:{tile:?}")),
+        Do::Incognito => "incognito".to_owned(),
+        Do::Lockdown => "lockdown".to_owned(),
+        Do::Networks => "networks".to_owned(),
+        Do::Koreader => "koreader".to_owned(),
+        Do::Battery => "battery".to_owned(),
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Target {
@@ -354,6 +441,23 @@ pub enum Target {
     Collection(String),
 }
 
+/// Top-drawer menu tab names and default icons (in tab order).
+pub const DRAWER_TABS: [(&str, Icon); 9] = [
+    ("Top menu: Controls", Icon::ZenControls),
+    ("Top menu: Launcher", Icon::Launcher),
+    ("Top menu: Files", Icon::ZenFiles),
+    ("Top menu: Settings", Icon::ZenGear),
+    ("Top menu: Tools", Icon::ZenTools),
+    ("Top menu: Search", Icon::ZenSearch),
+    ("Top menu: Main", Icon::ZenMenu),
+    ("Top menu: Quick", Icon::ZenRing),
+    ("Top menu: Home", Icon::ZenHome),
+];
+
+pub fn folder_icon(key: Option<&str>) -> Icon {
+    key.and_then(icon_by_key).unwrap_or(Icon::Folder)
+}
+
 /// One thing in the Launcher.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -361,7 +465,12 @@ pub enum Launch {
     Button(Do),
     /// Starts a new row, under a title if it has one.
     Break(String),
-    Folder { title: String, items: Vec<Do> },
+    Folder {
+        title: String,
+        items: Vec<Do>,
+        #[serde(default)]
+        icon: Option<String>,
+    },
 }
 
 /// A saved Home: its widgets, in order.
@@ -685,6 +794,9 @@ pub struct Config {
     pub bookends: bookends::BookendsConfig,
     /// Native Customisable Sleep Screen overlays.
     pub sleep_screen: sleep_screen::SleepScreenConfig,
+    /// User-chosen icon overrides for any button/tab (`do_icon_key(Do)` -> `ICON_CHOICES` key).
+    #[serde(default)]
+    pub button_icons: BTreeMap<String, String>,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -740,6 +852,7 @@ impl Default for Config {
             import_offered: false,
             bookends: bookends::BookendsConfig::default(),
             sleep_screen: sleep_screen::SleepScreenConfig::default(),
+            button_icons: BTreeMap::new(),
         }
     }
 }
@@ -787,18 +900,82 @@ impl Config {
         }
     }
     pub fn icon(&self, d: Do) -> Icon {
+        if let Some(icon) = self.button_icons.get(&do_icon_key(d)).and_then(|k| icon_by_key(k)) {
+            return icon;
+        }
         match d {
             Do::View(tab) => self.tab_icon(tab),
             d => d.icon(),
         }
     }
     pub fn tab_icon(&self, tab: Tab) -> Icon {
+        if let Some(icon) = self.button_icons.get(&do_icon_key(Do::View(tab))).and_then(|k| icon_by_key(k)) {
+            return icon;
+        }
         match tab {
             Tab::Custom(i) => {
                 let icon = self.customs.get(usize::from(i)).map_or(0, |c| usize::from(c.icon));
                 ICONS.get(icon).copied().unwrap_or(Icon::Pin)
             }
             tab => tab.icon(),
+        }
+    }
+    pub fn button_icon_key(&self, d: Do) -> Option<&str> {
+        self.button_icons.get(&do_icon_key(d)).map(String::as_str)
+    }
+    pub fn set_button_icon(&mut self, d: Do, key: Option<&str>) {
+        let slot = do_icon_key(d);
+        match key {
+            Some(k) => {
+                self.button_icons.insert(slot, k.to_owned());
+            }
+            None => {
+                self.button_icons.remove(&slot);
+                if let Do::View(Tab::Custom(i)) = d
+                    && let Some(custom) = self.customs.get_mut(usize::from(i))
+                {
+                    custom.icon = 0;
+                }
+            }
+        }
+    }
+    pub fn drawer_tab_icon(&self, idx: usize) -> Icon {
+        if let Some(icon) = self.button_icons.get(&format!("drawer_tab:{idx}")).and_then(|k| icon_by_key(k)) {
+            return icon;
+        }
+        DRAWER_TABS.get(idx).map_or(Icon::ZenMenu, |(_, icon)| *icon)
+    }
+    pub fn drawer_tab_icon_key(&self, idx: usize) -> Option<&str> {
+        self.button_icons.get(&format!("drawer_tab:{idx}")).map(String::as_str)
+    }
+    pub fn set_drawer_tab_icon(&mut self, idx: usize, key: Option<&str>) {
+        let slot = format!("drawer_tab:{idx}");
+        match key {
+            Some(k) => {
+                self.button_icons.insert(slot, k.to_owned());
+            }
+            None => {
+                self.button_icons.remove(&slot);
+            }
+        }
+    }
+    pub fn icon_override_count(&self) -> usize {
+        self.button_icons.len()
+            + self
+                .launcher
+                .iter()
+                .filter(|l| matches!(l, Launch::Folder { icon: Some(_), .. }))
+                .count()
+    }
+    pub fn reset_all_button_icons(&mut self) {
+        self.button_icons.clear();
+        for custom in &mut self.customs {
+            custom.icon = 0;
+        }
+        for launch in &mut self.launcher {
+            if let Launch::Folder { icon, .. } = launch {
+                *icon = None;
+            }
         }
     }
     /// Turns Incognito on or off, with its own end when one is set.
@@ -820,6 +997,19 @@ impl Config {
             return;
         }
         self.customs.remove(usize::from(i));
+        let mut shifted = BTreeMap::new();
+        for (k, v) in std::mem::take(&mut self.button_icons) {
+            if let Some(n) = k.strip_prefix("custom:").and_then(|s| s.parse::<u8>().ok()) {
+                if n == i {
+                    continue;
+                }
+                let next = n - u8::from(n > i);
+                shifted.insert(format!("custom:{next}"), v);
+            } else {
+                shifted.insert(k, v);
+            }
+        }
+        self.button_icons = shifted;
         let keep = |tab: &mut Tab| match tab {
             Tab::Custom(n) if *n == i => false,
             Tab::Custom(n) => {
@@ -947,5 +1137,57 @@ mod tests {
         c.remove_custom(0);
         assert_eq!(c.tabs, [Tab::Home, Tab::Custom(0)]);
         assert_eq!((c.tab_label(Tab::Custom(0)), c.controls), ("b".into(), Some(vec![Do::View(Tab::Custom(0))])));
+    }
+
+    #[test]
+    fn button_icons_override_all_slots_persist_and_reset() {
+        let custom = |t: &str| Custom { title: t.into(), target: Target::Plugin(t.into()), icon: 0 };
+        let mut c = Config {
+            customs: vec![custom("first"), custom("second")],
+            launcher: vec![Launch::Folder {
+                title: "Tools".into(),
+                items: vec![Do::Battery],
+                icon: Some("flame".into()),
+            }],
+            ..Config::default()
+        };
+
+        // Override tab, tile, action, shortcut, and top-drawer menu tab icons.
+        c.set_button_icon(Do::View(Tab::ZLibrary), Some("flame"));
+        c.set_button_icon(Do::Tile(Tile::Wifi), Some("globe"));
+        c.set_button_icon(Do::Battery, Some("sun"));
+        c.set_button_icon(Do::View(Tab::Custom(1)), Some("moon"));
+        c.set_drawer_tab_icon(0, Some("bookmark"));
+
+        assert_eq!(c.tab_icon(Tab::ZLibrary), Icon::Flame);
+        assert_eq!(c.icon(Do::View(Tab::ZLibrary)), Icon::Flame);
+        assert_eq!(c.icon(Do::Tile(Tile::Wifi)), Icon::Globe);
+        assert_eq!(c.icon(Do::Battery), Icon::Sun);
+        assert_eq!(c.tab_icon(Tab::Custom(1)), Icon::Moon);
+        assert_eq!(c.drawer_tab_icon(0), Icon::Bookmark);
+        assert_eq!(folder_icon(Some("flame")), Icon::Flame);
+        assert_eq!(c.icon_override_count(), 6);
+
+        // JSON persistence round-trip preserves overrides.
+        let json = serde_json::to_string(&c).unwrap();
+        let mut loaded: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.tab_icon(Tab::ZLibrary), Icon::Flame);
+        assert_eq!(loaded.icon(Do::Tile(Tile::Wifi)), Icon::Globe);
+        assert_eq!(loaded.drawer_tab_icon(0), Icon::Bookmark);
+
+        // Removing custom(0) shifts custom:1 icon override down to custom:0.
+        loaded.remove_custom(0);
+        assert_eq!(loaded.tab_icon(Tab::Custom(0)), Icon::Moon);
+
+        // Resetting single button restores its default.
+        loaded.set_button_icon(Do::Battery, None);
+        assert_eq!(loaded.icon(Do::Battery), Do::Battery.icon());
+
+        // Resetting all icons clears everything including folder icons.
+        loaded.reset_all_button_icons();
+        assert_eq!(loaded.icon_override_count(), 0);
+        assert_eq!(loaded.tab_icon(Tab::ZLibrary), Tab::ZLibrary.icon());
+        assert_eq!(loaded.drawer_tab_icon(0), DRAWER_TABS[0].1);
+        assert!(matches!(loaded.launcher[0], Launch::Folder { icon: None, .. }));
     }
 }

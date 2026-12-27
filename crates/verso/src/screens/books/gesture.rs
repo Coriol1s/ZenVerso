@@ -485,6 +485,27 @@ impl Books {
             } else if synopsis.visual_state() != before {
                 cx.redraw();
             }
+        } else if let Some(Overlay::KindleImport(sheet)) = &mut self.overlay {
+            let before = sheet.visual_state();
+            let event = sheet.on_gesture(&g);
+            match event {
+                Some(zen_home::KindleImportEvent::Close) => {
+                    self.overlay = None;
+                    cx.redraw();
+                }
+                Some(zen_home::KindleImportEvent::Import) => {
+                    let entry = sheet.entry.clone();
+                    self.start_kindle_import(entry, cx);
+                }
+                Some(zen_home::KindleImportEvent::Open(path, book)) => {
+                    let entry = sheet.entry.clone();
+                    self.overlay = None;
+                    self.open_imported_kindle_book(&entry, path, book.map(|b| *b), cx);
+                    cx.redraw();
+                }
+                None if sheet.visual_state() != before => cx.redraw(),
+                None => {}
+            }
         } else if let Some(Overlay::Details(details)) = &mut self.overlay {
             let before = (details.sheet.is_pressed(), details.pager.visual_state());
             if let Some(id) = details.reset_tapped(&g) {

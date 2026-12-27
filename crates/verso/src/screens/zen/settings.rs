@@ -15,8 +15,8 @@ use crate::ui::widget::DrawCx;
 use crate::ui::widgets::{IconButton, Keyboard, ListEvent, Row, TextField};
 use crate::zen::collections::{Collection, FIXED, Shelves};
 use crate::zen::{
-    Active, Config, Custom, DETAILS, Do, ICONS, Launch, MAX_TABS, Paging, Placed, Preset, SIZES, Slot, Source, Stat, SwipeUp,
-    Tab, Target, Theme as ReaderTheme, Widget, formats, menu,
+    Active, Config, Custom, DETAILS, DRAWER_TABS, Do, ICON_CHOICES, Launch, MAX_TABS, Paging, Placed, Preset, SIZES, Slot,
+    Source, Stat, SwipeUp, Tab, Target, Theme as ReaderTheme, Widget, folder_icon, formats, menu,
 };
 use std::rc::Rc;
 
@@ -26,6 +26,13 @@ enum Set {
     Controls,
     Launcher,
     /// A folder in the Launcher.
+    Folder(usize),
+}
+/// Any button, tab, top-drawer tab, or launcher folder whose icon can be customized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IconSlot {
+    Button(Do),
+    DrawerTab(usize),
     Folder(usize),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,7 +61,8 @@ enum Place {
     Buttons(Set),
     Add(Set),
     Shortcuts,
-    Icons(u8),
+    ButtonIcons,
+    PickIcon(IconSlot),
     PickAction,
     /// Choosing what a new shortcut opens.
     PickPlugin,
@@ -124,7 +132,8 @@ impl Place {
             Place::Buttons(Set::Folder(_)) => "Launcher folder",
             Place::Add(_) => "Add a button",
             Place::Shortcuts => "Your shortcuts",
-            Place::Icons(_) => "Choose an icon",
+            Place::ButtonIcons => "Button icons",
+            Place::PickIcon(_) => "Choose an icon",
             Place::PickAction => "Which action?",
             Place::PickPlugin => "Which plugin?",
             Place::PickFolder => "Which folder?",
@@ -330,7 +339,20 @@ impl Settings {
         let typing = place == Place::Search || self.asking.is_some();
         if fresh {
             let reserved = if typing { t.target + t.mm(5.0) } else { 0 };
-            self.page = Page::new(t, self.screen, place.title(), reserved);
+            let heading = match place {
+                Place::PickIcon(IconSlot::Button(d)) => {
+                    format!("Icon: {}", d.label(&self.config, crate::i18n::L10n::default()))
+                }
+                Place::PickIcon(IconSlot::DrawerTab(i)) => {
+                    format!("Icon: {}", DRAWER_TABS.get(i).map_or("Menu tab", |(name, _)| *name))
+                }
+                Place::PickIcon(IconSlot::Folder(i)) => match self.config.launcher.get(i) {
+                    Some(Launch::Folder { title, .. }) => format!("Icon: {title}"),
+                    _ => place.title().to_owned(),
+                },
+                _ => place.title().to_owned(),
+            };
+            self.page = Page::new(t, self.screen, &heading, reserved);
             let strip = self.page.strip(t);
             self.field.place(Rect::new(strip.x, strip.y + t.mm(2.5), strip.w, t.target));
             let top = self.page.top.rect();
@@ -711,27 +733,36 @@ impl Settings {
                 ];
                 tones.into_iter().chain(rows).collect()
             }
-            Place::Interface => vec![
-                go("Tab bar", "Which tabs, and their order", Icon::Layout, Place::Tabs),
-                go("Controls", "The round buttons in the menu", Icon::ZenControls, Place::Buttons(Set::Controls)),
-                go("Launcher", "Buttons and folders", Icon::Launcher, Place::Buttons(Set::Launcher)),
-                go("Your shortcuts", "To a plugin, folder, genre or collection", Icon::Pin, Place::Shortcuts),
-                small("Wallpaper strength", "zenverso/data/wallpaper.jpg or .png", c.look.wallpaper.into(), "off", 10, 100, |c, v| c.look.wallpaper = v as u8),
-                toggle("Lines behind the menu", "", c.look.hatch, |c| c.look.hatch = !c.look.hatch),
-                toggle("Mirror the menu's tabs", "For the left hand", c.look.mirrored, |c| c.look.mirrored = !c.look.mirrored),
-                toggle("Menu opens on the Launcher", "", c.look.launcher_first, |c| c.look.launcher_first = !c.look.launcher_first),
-                page("Interface font", "", PageId::InterfaceFont),
-                page("Language", "", PageId::Language),
-                page("Keyboard layouts", "", PageId::KeyboardLayouts),
-                entry(
-                    Row::new("Custom icons").sub(format!(
-                        "Put .svg files in zenverso/data/icons, named as in ZenOS. {} in use",
-                        IconRenderer::custom_count()
-                    )),
-                    Act::None,
-                ),
-                page("More interface settings", "", PageId::Interface),
-            ],
+            Place::Interface => {
+                let custom_count = c.icon_override_count();
+                let icon_sub = match custom_count {
+                    0 => "Change the icon for any tab, control, or button".to_owned(),
+                    1 => "1 custom button icon".to_owned(),
+                    n => format!("{n} custom button icons"),
+                };
+                vec![
+                    go("Tab bar", "Which tabs, and their order", Icon::Layout, Place::Tabs),
+                    go("Controls", "The round buttons in the menu", Icon::ZenControls, Place::Buttons(Set::Controls)),
+                    go("Launcher", "Buttons and folders", Icon::Launcher, Place::Buttons(Set::Launcher)),
+                    go("Your shortcuts", "To a plugin, folder, genre or collection", Icon::Pin, Place::Shortcuts),
+                    go("Button icons", &icon_sub, Icon::ZenTools, Place::ButtonIcons),
+                    small("Wallpaper strength", "zenverso/data/wallpaper.jpg or .png", c.look.wallpaper.into(), "off", 10, 100, |c, v| c.look.wallpaper = v as u8),
+                    toggle("Lines behind the menu", "", c.look.hatch, |c| c.look.hatch = !c.look.hatch),
+                    toggle("Mirror the menu's tabs", "For the left hand", c.look.mirrored, |c| c.look.mirrored = !c.look.mirrored),
+                    toggle("Menu opens on the Launcher", "", c.look.launcher_first, |c| c.look.launcher_first = !c.look.launcher_first),
+                    page("Interface font", "", PageId::InterfaceFont),
+                    page("Language", "", PageId::Language),
+                    page("Keyboard layouts", "", PageId::KeyboardLayouts),
+                    entry(
+                        Row::new("Custom SVG icons").sub(format!(
+                            "Put .svg files in zenverso/data/icons, named as in ZenOS. {} in use",
+                            IconRenderer::custom_count()
+                        )),
+                        Act::None,
+                    ),
+                    page("More interface settings", "", PageId::Interface),
+                ]
+            }
             Place::Tabs => {
                 let n = c.tabs.len();
                 let mut rows = vec![toggle("Tab names", "Under the icons", c.tab_labels, |c| c.tab_labels = !c.tab_labels)];
@@ -752,21 +783,31 @@ impl Settings {
                     entry(Row::new("Start on").value(c.tab_label(starts[at])), Act::Edit(edit(move |c| c.start = next))),
                 ]);
                 for (i, tab) in c.tabs.iter().copied().enumerate() {
-                    let row = Row::new(c.tab_label(tab)).icon(c.tab_icon(tab));
+                    let sub = if tab == Tab::Home {
+                        "Tap to change icon"
+                    } else {
+                        "Tap to change icon, circle to remove"
+                    };
+                    let row = Row::new(c.tab_label(tab)).sub(sub).icon(c.tab_icon(tab));
                     let drop = edit(move |c| c.tabs.retain(|t| *t != tab));
-                    let mut e = listed(row, Act::None, i, n, |c, i, by| swap(&mut c.tabs, i, by), drop.clone());
+                    let mut e = listed(
+                        row,
+                        Act::Go(Place::PickIcon(IconSlot::Button(Do::View(tab)))),
+                        i,
+                        n,
+                        |c, i, by| swap(&mut c.tabs, i, by),
+                        drop,
+                    );
                     if tab == Tab::Home {
                         e.row = e.row.pinned(i + 1);
                         e.lead = None;
-                    } else {
-                        e.act = Act::Edit(drop);
                     }
                     rows.push(e);
                 }
                 let own = (0..c.customs.len() as u8).map(Tab::Custom);
                 for tab in Tab::ALL.into_iter().chain(own).filter(|t| !c.tabs.contains(t)) {
                     let add = edit(move |c| c.tabs.push(tab));
-                    let row = Row::new(c.tab_label(tab)).sub("Off").icon(tab.icon()).rank(None);
+                    let row = Row::new(c.tab_label(tab)).sub("Off").icon(c.tab_icon(tab)).rank(None);
                     rows.push(Entry { lead: Some(add.clone()), ..entry(row, Act::Edit(add)) });
                 }
                 rows
@@ -784,7 +825,7 @@ impl Settings {
                     },
                 };
                 let l10n = crate::i18n::L10n::default();
-                let row = |d: Do| entry(Row::new(d.label(&c, l10n)).icon(d.icon()), Act::Add(set, d));
+                let row = |d: Do| entry(Row::new(d.label(&c, l10n)).icon(c.icon(d)), Act::Add(set, d));
                 Do::all(&c).into_iter().filter(|d| !now.contains(d)).map(row).collect()
             }
             Place::Shortcuts => {
@@ -800,24 +841,91 @@ impl Settings {
                     let row = Row::new(&*custom.title).sub("Tap to rename, tap the circle to delete").rank(Some(usize::from(i) + 1));
                     let drop = edit(move |c| c.remove_custom(i));
                     rows.push(Entry { lead: Some(drop), ..entry(row, Act::Ask(Name::Shortcut(i))) });
-                    let icon = ICONS.get(usize::from(custom.icon)).copied().unwrap_or(Icon::Pin);
+                    let icon = c.tab_icon(Tab::Custom(i));
                     let row = Row::new(format!("Icon of {}", custom.title)).icon(icon).chevron();
-                    rows.push(entry(row, Act::Go(Place::Icons(i))));
+                    rows.push(entry(row, Act::Go(Place::PickIcon(IconSlot::Button(Do::View(Tab::Custom(i)))))));
                 }
                 rows
             }
-            Place::Icons(i) => {
-                let row = |(n, icon): (usize, Icon)| {
-                    let set = edit(move |c: &mut Config| {
-                        if let Some(custom) = c.customs.get_mut(usize::from(i)) {
-                            custom.icon = n as u8;
+            Place::ButtonIcons => {
+                let l10n = crate::i18n::L10n::default();
+                let mut rows = Vec::new();
+                let overrides = c.icon_override_count();
+                if overrides > 0 {
+                    rows.push(entry(
+                        Row::new("Reset all button icons")
+                            .sub(format!("Restore {overrides} customized icon{}", if overrides == 1 { "" } else { "s" }))
+                            .icon(Icon::Refresh),
+                        Act::Edit(edit(Config::reset_all_button_icons)),
+                    ));
+                }
+                for (i, (label, _)) in DRAWER_TABS.iter().enumerate() {
+                    let mut row = Row::new(*label).icon(c.drawer_tab_icon(i)).chevron();
+                    if c.drawer_tab_icon_key(i).is_some() {
+                        row = row.value("Custom");
+                    }
+                    rows.push(entry(row, Act::Go(Place::PickIcon(IconSlot::DrawerTab(i)))));
+                }
+                for (i, launch) in c.launcher.iter().enumerate() {
+                    if let Launch::Folder { title, icon, .. } = launch {
+                        let mut row = Row::new(format!("Folder: {title}"))
+                            .icon(folder_icon(icon.as_deref()))
+                            .chevron();
+                        if icon.is_some() {
+                            row = row.value("Custom");
                         }
-                    });
-                    let on = c.customs.get(usize::from(i)).is_some_and(|c| usize::from(c.icon) == n);
-                    let row = Row::new(format!("Icon {}", n + 1)).icon(icon);
-                    entry(if on { row.check() } else { row }, Act::Edit(set))
+                        rows.push(entry(row, Act::Go(Place::PickIcon(IconSlot::Folder(i)))));
+                    }
+                }
+                for d in Do::all(&c) {
+                    let mut row = Row::new(d.label(&c, l10n)).icon(c.icon(d)).chevron();
+                    if c.button_icon_key(d).is_some() {
+                        row = row.value("Custom");
+                    }
+                    rows.push(entry(row, Act::Go(Place::PickIcon(IconSlot::Button(d)))));
+                }
+                rows
+            }
+            Place::PickIcon(slot) => {
+                let (default_icon, current_key) = match slot {
+                    IconSlot::Button(d) => (d.icon(), c.button_icon_key(d).map(str::to_owned)),
+                    IconSlot::DrawerTab(i) => (
+                        DRAWER_TABS.get(i).map_or(Icon::ZenMenu, |(_, ic)| *ic),
+                        c.drawer_tab_icon_key(i).map(str::to_owned),
+                    ),
+                    IconSlot::Folder(i) => {
+                        let key = match c.launcher.get(i) {
+                            Some(Launch::Folder { icon, .. }) => icon.clone(),
+                            _ => None,
+                        };
+                        (Icon::Folder, key)
+                    }
                 };
-                ICONS.into_iter().enumerate().map(row).collect()
+                let set_icon = move |key: Option<&'static str>| {
+                    edit(move |c: &mut Config| match slot {
+                        IconSlot::Button(d) => c.set_button_icon(d, key),
+                        IconSlot::DrawerTab(i) => c.set_drawer_tab_icon(i, key),
+                        IconSlot::Folder(i) => {
+                            if let Some(Launch::Folder { icon, .. }) = c.launcher.get_mut(i) {
+                                *icon = key.map(str::to_owned);
+                            }
+                        }
+                    })
+                };
+                let is_default = current_key.is_none()
+                    && !matches!(
+                        slot,
+                        IconSlot::Button(Do::View(Tab::Custom(i)))
+                            if c.customs.get(usize::from(i)).is_some_and(|cu| cu.icon != 0)
+                    );
+                let def_row = Row::new("Use default icon").icon(default_icon);
+                let mut rows = vec![entry(if is_default { def_row.check() } else { def_row }, Act::Edit(set_icon(None)))];
+                for &(key, label, icon) in ICON_CHOICES {
+                    let on = current_key.as_deref() == Some(key);
+                    let row = Row::new(label).icon(icon);
+                    rows.push(entry(if on { row.check() } else { row }, Act::Edit(set_icon(Some(key)))));
+                }
+                rows
             }
             Place::PickAction => {
                 let all: Vec<_> = menu::actions(&self.store)
@@ -1065,10 +1173,15 @@ impl Settings {
             let n = c.launcher.len();
             for (i, launch) in c.launcher.iter().enumerate() {
                 let (row, act) = match launch {
-                    Launch::Button(d) => (Row::new(d.label(&c, l10n)).icon(c.icon(*d)), Act::None),
+                    Launch::Button(d) => (
+                        Row::new(d.label(&c, l10n)).sub("Tap to change icon, circle to remove").icon(c.icon(*d)),
+                        Act::Go(Place::PickIcon(IconSlot::Button(*d))),
+                    ),
                     Launch::Break(title) => (Row::new(format!("— {title}")).sub("Starts a new row"), Act::None),
-                    Launch::Folder { title, items } => (
-                        Row::new(&**title).sub(format!("{} buttons, tap to open", items.len())).icon(Icon::Folder),
+                    Launch::Folder { title, items, icon } => (
+                        Row::new(&**title)
+                            .sub(format!("{} buttons, tap to open", items.len()))
+                            .icon(folder_icon(icon.as_deref())),
                         Act::Go(Place::Buttons(Set::Folder(i))),
                     ),
                 };
@@ -1078,6 +1191,13 @@ impl Settings {
                 rows.push(listed(row, act, i, n, |c, i, by| swap(&mut c.launcher, i, by), drop));
             }
             return rows;
+        }
+        if let Set::Folder(i) = set {
+            let icon = match c.launcher.get(i) {
+                Some(Launch::Folder { icon, .. }) => folder_icon(icon.as_deref()),
+                _ => Icon::Folder,
+            };
+            rows.push(go("Folder icon", "Tap to choose an icon for this folder", icon, Place::PickIcon(IconSlot::Folder(i))));
         }
         if set == Set::Controls {
             rows.push(toggle("Names under the buttons", "", c.look.button_labels, |c| c.look.button_labels = !c.look.button_labels));
@@ -1112,7 +1232,14 @@ impl Settings {
                     list.remove(i);
                 }
             });
-            rows.push(listed(Row::new(d.label(&c, l10n)).icon(d.icon()), Act::None, i, n, shift, drop));
+            rows.push(listed(
+                Row::new(d.label(&c, l10n)).sub("Tap to change icon, circle to remove").icon(c.icon(d)),
+                Act::Go(Place::PickIcon(IconSlot::Button(d))),
+                i,
+                n,
+                shift,
+                drop,
+            ));
         }
         rows
     }
@@ -1283,7 +1410,7 @@ impl Settings {
                         c.presets.retain(|p| p.name != text);
                         c.presets.push(Preset { name: text, home });
                     }
-                    Name::Folder => c.launcher.push(Launch::Folder { title: text, items: Vec::new() }),
+                    Name::Folder => c.launcher.push(Launch::Folder { title: text, items: Vec::new(), icon: None }),
                     Name::Shortcut(i) => {
                         if let Some(custom) = c.customs.get_mut(usize::from(i)) {
                             custom.title = text;

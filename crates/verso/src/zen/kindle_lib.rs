@@ -496,6 +496,60 @@ pub fn prepare_book(store: &Store, entry: &KindleEntry) -> Result<PathBuf> {
     Ok(out)
 }
 
+/// Target path inside the user's `Books/` folder for an imported Kindle book.
+pub fn imported_book_path(store: &Store, entry: &KindleEntry) -> PathBuf {
+    let dir = crate::zen::sources::folder(store);
+    let ext = match entry.open_mode {
+        OpenMode::Direct => entry
+            .source_path
+            .as_deref()
+            .and_then(|p| p.extension())
+            .and_then(|e| e.to_str())
+            .filter(|e| !e.is_empty())
+            .unwrap_or("epub"),
+        _ => "epub",
+    };
+    dir.join(crate::zen::sources::safe_file_name(&entry.title, &entry.authors, ext))
+}
+
+/// Returns the imported book's path in `Books/` if it is already there and valid.
+pub fn existing_imported_path(store: &Store, entry: &KindleEntry) -> Option<PathBuf> {
+    let dest = imported_book_path(store, entry);
+    if dest.is_file() && validate_book_file(&dest).is_ok() {
+        Some(dest)
+    } else {
+        None
+    }
+}
+
+/// Moves/imports a Kindle Library book into the user's `Books/` library folder
+/// (converting KFX/DRM to a verified EPUB if needed, or copying a DRM-free
+/// file). Amazon's original file in `/mnt/us/documents/` is never modified or
+/// deleted; any temporary cache copy in `kindle-cache/` is cleaned up once the
+/// book is safely in `Books/`.
+pub fn import_to_books(store: &Store, entry: &KindleEntry) -> Result<(PathBuf, Option<Book>)> {
+    if let Some(existing) = existing_imported_path(store, entry) {
+        let book = crate::zen::sources::find_in_library(store, &existing, &entry.title, &entry.authors);
+        return Ok((existing, book));
+    }
+    let ready = prepare_book(store, entry)?;
+    validate_book_file(&ready).with_context(|| format!("{} isn't a valid book", entry.title))?;
+    let dest = imported_book_path(store, entry);
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let bytes = std::fs::read(&ready).with_context(|| format!("reading prepared book {}", ready.display()))?;
+    crate::store::atomic_bytes(&dest, &bytes).with_context(|| format!("saving to {}", dest.display()))?;
+    validate_book_file(&dest).with_context(|| format!("verifying {}", dest.display()))?;
+    // Remove redundant copy from kindle-cache/ now that it lives in Books/.
+    if is_in_cache(store, &ready) {
+        purge_cached_copy(store, &ready);
+    }
+    crate::zen::sources::mark_arrived();
+    let book = crate::zen::sources::register_in_library(store, &dest, &entry.title, &entry.authors);
+    Ok((dest, book))
+}
+
 /// Runs the on-device KFX/DRM conversion pipeline matching `kaikozlov/kindle.koplugin`:
 /// 1. `kindle-helper convert --input <src> --output <out> --cache-dir <dir>`
 ///    (looked up read-only in `zenverso/data/koreader/plugins/kindle.koplugin/` or
@@ -1241,5 +1295,58 @@ with open(out, "w") as f:
         let good = dir.path().join("good.epub");
         write_minimal_epub(&good);
         assert!(validate_book_file(&good).is_ok());
+    }
+
+    #[test]
+    fn import_to_books_copies_into_books_purges_cache_and_keeps_original() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().join("data"));
+        let books_dir = dir.path().join("Books");
+        std::fs::create_dir_all(store.root()).unwrap();
+        std::fs::create_dir_all(&books_dir).unwrap();
+        store
+            .update_settings(|s| {
+                s.library_folders = Some(vec![books_dir.clone()]);
+            })
+            .unwrap();
+
+        let src = dir.path().join("documents/original.kfx");
+        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+        std::fs::write(&src, b"amazon-original-kfx").unwrap();
+
+        // Pre-populate a cached copy in kindle-cache/ to ensure Move to Books cleans it up.
+        std::fs::create_dir_all(cache_dir(&store)).unwrap();
+        let cached = cache_epub_path(&store, "move-uuid-1");
+        let cached_meta = cache_meta_path(&store, "move-uuid-1");
+        write_minimal_epub(&cached);
+        std::fs::write(&cached_meta, br#"{"version":5}"#).unwrap();
+
+        let helper = store.root().join("kindle-helper");
+        let script = r#"#!/usr/bin/env python3
+import sys, zipfile
+out = sys.argv[sys.argv.index("--output") + 1]
+with zipfile.ZipFile(out, "w") as zf:
+    zf.writestr("mimetype", "application/epub+zip")
+    zf.writestr("META-INF/container.xml", "<container/>")
+"#;
+        std::fs::write(&helper, script).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let entry = sample_entry("move-uuid-1", src.clone());
+        let (dest, registered) = import_to_books(&store, &entry).unwrap();
+
+        assert!(dest.starts_with(&books_dir), "expected destination inside Books/, got {}", dest.display());
+        assert!(is_valid_epub(&dest), "moved book must be a valid EPUB");
+        assert_eq!(existing_imported_path(&store, &entry).as_deref(), Some(dest.as_path()));
+        assert_eq!(std::fs::read(&src).unwrap(), b"amazon-original-kfx", "Amazon original must stay untouched");
+        assert!(!cached.exists(), "redundant kindle-cache EPUB should be purged after Move to Books");
+        assert!(!cached_meta.exists(), "redundant kindle-cache metadata should be purged");
+        let book = registered.expect("moved book should produce a library Book record");
+        assert_eq!(book.path, dest);
+
+        // Calling import_to_books again reuses the existing Books/ file cleanly.
+        let (dest2, _) = import_to_books(&store, &entry).unwrap();
+        assert_eq!(dest2, dest);
     }
 }

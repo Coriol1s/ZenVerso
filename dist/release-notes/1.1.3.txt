@@ -1,0 +1,6 @@
+Move Kindle books into your main Books library, browse full Z-Library book detail cards before downloading, and customize the icon for any button in ZenVerso.
+
+## Added
+- Kindle Library → Move to Books: tapping a Kindle book opens an import sheet with *Move to Books* so KFX/DRM books are converted into verified EPUBs (or DRM-free files copied) right into your `Books/` library, registered automatically in ZenVerso's library, and deduplicated from `kindle-cache/`. Your original Amazon book files stay untouched. Once imported, tap *Open in Books* directly.
+- Z-Library detail card: tapping any Z-Library search result or section item now opens a native book detail card with cover art, title, author, format, size, year, language, publisher, pages, series, ISBN, rating, and full paged synopsis before you choose *Download*, *Save* to Favorites, or *Open*.
+- Customizable icons for all buttons: change the icon for every bottom tab, top-drawer menu tab, Controls button, Launcher button, Launcher folder, and custom shortcut from a 58-icon built-in palette via **Settings → Interface → Button icons** or directly by tapping any button in **Tab bar**, **Controls**, **Launcher**, **Launcher folders**, or **Your shortcuts**, with per-button and one-tap *Reset all button icons* restore.

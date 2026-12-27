@@ -163,8 +163,9 @@ pub(super) struct ZenHome {
     kindle_loaded: bool,
     kindle_error: Option<String>,
     kindle_scan: Option<Job<anyhow::Result<Vec<crate::zen::kindle_lib::KindleEntry>>>>,
-    kindle_prep: Option<(crate::zen::kindle_lib::KindleEntry, Job<anyhow::Result<PathBuf>>)>,
+    kindle_prep: Option<(crate::zen::kindle_lib::KindleEntry, Job<KindleImportOutcome>)>,
 }
+type KindleImportOutcome = anyhow::Result<(PathBuf, Option<Book>)>;
 impl ZenHome {
     pub fn new(store: &Store, waker: &crate::platform::Waker) -> Self {
         crate::zen::menu::learn(store, waker.clone(), Duration::from_secs(20));
@@ -1173,7 +1174,7 @@ impl Books {
     pub(super) fn zen_background(&mut self, cx: &mut EventCx) {
         let mut refresh_home = false;
         let mut refresh_kindle = false;
-        let mut open_prepared: Option<(crate::zen::kindle_lib::KindleEntry, anyhow::Result<PathBuf>)> = None;
+        let mut imported_done: Option<(crate::zen::kindle_lib::KindleEntry, KindleImportOutcome)> = None;
         if let Some(zen) = &mut self.zen {
             if let Some(facts) = zen.job.as_ref().and_then(Job::take) {
                 zen.job = None;
@@ -1197,7 +1198,7 @@ impl Books {
             }
             if let Some(res) = zen.kindle_prep.as_ref().and_then(|(_, job)| job.take()) {
                 let (entry, _) = zen.kindle_prep.take().unwrap();
-                open_prepared = Some((entry, res));
+                imported_done = Some((entry, res));
             }
         }
         if refresh_home && self.reader.is_none() && self.is_home() {
@@ -1211,24 +1212,29 @@ impl Books {
             self.refresh(cx.theme);
             cx.redraw();
         }
-        if let Some((entry, res)) = open_prepared {
+        if let Some((entry, res)) = imported_done {
             match res {
-                Ok(path) => {
-                    if let Err(e) = crate::zen::kindle_lib::validate_book_file(&path) {
-                        crate::zen::kindle_lib::purge_cached_copy(&self.store, &path);
-                        cx.toast(format!("{} isn't a valid book; removed bad copy ({e})", entry.title), None);
-                    } else {
-                        let mut book = entry.to_book(&self.store);
-                        book.path = path;
-                        if let Err(e) = self.open_book(book, cx.theme) {
-                            cx.toast(format!("Couldn't open {}: {e:#}", entry.title), None);
-                        } else {
-                            cx.refresh(self.screen, RefreshMode::Clean);
-                        }
+                Ok((path, book)) => {
+                    self.library.rescan();
+                    (self.scanning, self.working) = (true, true);
+                    cx.toast(format!("{} moved to Books", entry.title), Some(Icon::Check));
+                    if let Some(Overlay::KindleImport(sheet)) = &mut self.overlay
+                        && sheet.entry.uuid == entry.uuid
+                    {
+                        sheet.set_imported(path, book, cx.theme);
+                    }
+                    if self.reader.is_none() && self.navigation.browse == Browse::Kindle {
+                        self.refresh(cx.theme);
                     }
                 }
                 Err(e) => {
-                    cx.toast(format!("Preparing {} failed: {}", entry.title, crate::screens::zen::failed(&e)), None);
+                    let msg = crate::screens::zen::failed(&e);
+                    cx.toast(format!("Couldn't move {}: {msg}", entry.title), None);
+                    if let Some(Overlay::KindleImport(sheet)) = &mut self.overlay
+                        && sheet.entry.uuid == entry.uuid
+                    {
+                        sheet.set_error(msg, cx.theme);
+                    }
                 }
             }
             cx.redraw();
@@ -1244,7 +1250,10 @@ impl Books {
         let entries = zen.kindle_entries.clone();
         let mut books = Vec::with_capacity(entries.len());
         for entry in &entries {
-            let book = entry.to_book(&self.store);
+            let mut book = entry.to_book(&self.store);
+            if let Some(imported) = crate::zen::kindle_lib::existing_imported_path(&self.store, entry) {
+                book.path = imported;
+            }
             // Seed progress bar from Kindle's cc.db `p_percentFinished` when Verso has no state yet.
             self.states.entry(book.id.clone()).or_insert_with(|| {
                 let mut state = crate::store::BookState::default();
@@ -1262,7 +1271,7 @@ impl Books {
     pub(super) fn kindle_status_text(&self) -> Option<String> {
         let zen = self.zen.as_ref()?;
         if let Some((entry, _)) = &zen.kindle_prep {
-            return Some(format!("Preparing {}…", entry.title));
+            return Some(format!("Moving {} to Books…", entry.title));
         }
         if zen.kindle_scan.is_some() {
             return Some("Reading Kindle catalog…".to_owned());
@@ -1278,9 +1287,9 @@ impl Books {
         zen.kindle_error.clone()
     }
 
-    /// Opens a book from the scanned Kindle Virtual Library entries. Returns
-    /// `false` if the catalog hasn't been scanned yet (e.g. a Home card tapped
-    /// before opening the Kindle tab) so the caller can fall back to `open_book`.
+    /// Opens the Move-to-Books action sheet for a Kindle Virtual Library entry.
+    /// Returns `false` if the catalog hasn't been scanned yet (e.g. a Home card
+    /// tapped before opening the Kindle tab) so the caller can fall back to `open_book`.
     pub(super) fn open_kindle_book(&mut self, id: &str, cx: &mut EventCx) -> bool {
         let normalized = crate::zen::kindle_lib::normalize_book_id(id);
         let entry = self
@@ -1288,52 +1297,63 @@ impl Books {
             .as_ref()
             .and_then(|z| z.kindle_entries.iter().find(|e| e.book_id() == normalized).cloned());
         let Some(entry) = entry else { return false };
+        let existing = crate::zen::kindle_lib::existing_imported_path(&self.store, &entry);
+        let working = self
+            .zen
+            .as_ref()
+            .and_then(|z| z.kindle_prep.as_ref())
+            .is_some_and(|(e, _)| e.uuid == entry.uuid);
+        self.overlay = Some(Overlay::KindleImport(KindleImportSheet::new(
+            cx.theme,
+            self.screen,
+            entry,
+            existing,
+            working,
+        )));
+        cx.redraw();
+        true
+    }
+
+    pub(super) fn start_kindle_import(&mut self, entry: crate::zen::kindle_lib::KindleEntry, cx: &mut EventCx) {
         if entry.open_mode == crate::zen::kindle_lib::OpenMode::Unavailable {
-            cx.toast("This book isn't downloaded on the Kindle yet", None);
-            return true;
-        }
-        if let Some(cached) = crate::zen::kindle_lib::fresh_cached_epub(&self.store, &entry) {
-            if let Err(e) = crate::zen::kindle_lib::validate_book_file(&cached) {
-                crate::zen::kindle_lib::purge_cached_copy(&self.store, &cached);
-                cx.toast(format!("{} isn't a valid book; removed bad copy ({e})", entry.title), None);
-                return true;
-            }
-            let mut book = entry.to_book(&self.store);
-            book.path = cached;
-            if let Err(e) = self.open_book(book, cx.theme) {
-                cx.toast(format!("Couldn't open {}: {e:#}", entry.title), None);
-            }
-            return true;
-        }
-        if entry.open_mode == crate::zen::kindle_lib::OpenMode::Direct
-            && let Some(src) = &entry.source_path
-            && src.is_file()
-        {
-            if let Err(e) = crate::zen::kindle_lib::validate_book_file(src) {
-                cx.toast(format!("{} isn't a valid book ({e})", entry.title), None);
-                return true;
-            }
-            let mut book = entry.to_book(&self.store);
-            book.path = src.clone();
-            if let Err(e) = self.open_book(book, cx.theme) {
-                cx.toast(format!("Couldn't open {}: {e:#}", entry.title), None);
-            }
-            return true;
+            cx.toast("Download this book on the Kindle home screen first", None);
+            return;
         }
         if let Some(zen) = &mut self.zen {
             if zen.kindle_prep.is_some() {
-                cx.toast("Already preparing a Kindle book…", None);
-                return true;
+                cx.toast("Already moving a Kindle book to Books…", None);
+                return;
             }
             let (store, waker, e_clone) = (self.store.clone(), self.worker.waker(), entry.clone());
-            cx.toast(format!("Preparing {}…", entry.title), None);
+            cx.toast(format!("Moving {} to Books…", entry.title), None);
             zen.kindle_prep = Some((
                 entry,
-                Job::start(&waker, move || crate::zen::kindle_lib::prepare_book(&store, &e_clone)),
+                Job::start(&waker, move || crate::zen::kindle_lib::import_to_books(&store, &e_clone)),
             ));
+            if let Some(Overlay::KindleImport(sheet)) = &mut self.overlay {
+                sheet.set_working(cx.theme);
+            }
             cx.redraw();
         }
-        true
+    }
+
+    pub(super) fn open_imported_kindle_book(
+        &mut self,
+        entry: &crate::zen::kindle_lib::KindleEntry,
+        path: PathBuf,
+        book: Option<Book>,
+        cx: &mut EventCx,
+    ) {
+        let book = book.or_else(|| crate::zen::sources::find_in_library(&self.store, &path, &entry.title, &entry.authors));
+        let Some(book) = book else {
+            cx.toast(format!("Couldn't open {} from Books", entry.title), None);
+            return;
+        };
+        if let Err(e) = self.open_book(book, cx.theme) {
+            cx.toast(format!("Couldn't open {}: {e:#}", entry.title), None);
+        } else {
+            cx.refresh(self.screen, RefreshMode::Clean);
+        }
     }
     /// Awake again: today's numbers and the time are behind.
     pub(super) fn zen_woke(&mut self) {
@@ -1376,6 +1396,154 @@ fn free_memory() -> String {
     let text = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
     let free = text.lines().find_map(|l| l.strip_prefix("MemAvailable:")?.trim().strip_suffix(" kB")?.parse::<u64>().ok());
     free.map_or_else(String::new, |kb| format!("{} MB", kb / 1024))
+}
+
+pub(super) enum KindleImportEvent {
+    Close,
+    Import,
+    Open(PathBuf, Option<Box<Book>>),
+}
+
+/// Action sheet shown when tapping a book in Kindle Library: lets the user
+/// move/copy it into `/mnt/us/Books/` (converting KFX/DRM to EPUB when needed)
+/// and open it as a normal ZenVerso library book.
+pub(super) struct KindleImportSheet {
+    pub(super) entry: crate::zen::kindle_lib::KindleEntry,
+    sheet: Sheet,
+    primary: Button,
+    close: Button,
+    text: Rect,
+    note_rect: Rect,
+    imported_path: Option<PathBuf>,
+    imported_book: Option<Book>,
+    working: bool,
+    error: Option<String>,
+}
+
+impl KindleImportSheet {
+    pub(super) fn new(
+        t: &Theme,
+        screen: Rect,
+        entry: crate::zen::kindle_lib::KindleEntry,
+        imported_path: Option<PathBuf>,
+        working: bool,
+    ) -> Self {
+        let title = if entry.title.trim().is_empty() { "Kindle Book".to_owned() } else { entry.title.clone() };
+        let sheet = Sheet::open(title, t.mm(74.0).min(screen.h), screen, t);
+        let mut this = Self {
+            entry,
+            sheet,
+            primary: Button::new("Move to Books", ButtonKind::Primary),
+            close: Button::new("Close", ButtonKind::Secondary),
+            text: Rect::default(),
+            note_rect: Rect::default(),
+            imported_path,
+            imported_book: None,
+            working,
+            error: None,
+        };
+        this.layout(t);
+        this
+    }
+
+    fn layout(&mut self, t: &Theme) {
+        let c = self.sheet.content(t);
+        let gap = t.mm(3.0);
+        let bottom = t.mm(3.0);
+        let (label, enabled) = if self.imported_path.is_some() {
+            ("Open in Books", true)
+        } else if self.working {
+            ("Moving to Books…", false)
+        } else if self.entry.open_mode == crate::zen::kindle_lib::OpenMode::Unavailable {
+            ("Not downloaded on Kindle", false)
+        } else {
+            ("Move to Books", true)
+        };
+        self.primary = Button::new(label, ButtonKind::Primary);
+        self.primary.enabled = enabled;
+        let close_y = c.bottom() - bottom - t.button_h;
+        let primary_y = close_y - gap - t.button_h;
+        self.primary.place(Rect::new(c.x, primary_y, c.w, t.button_h), t);
+        self.close.place(Rect::new(c.x, close_y, c.w, t.button_h), t);
+        self.note_rect = Rect::new(c.x, primary_y - gap - t.row, c.w, t.row);
+        self.text = Rect::new(c.x, c.y, c.w, (self.note_rect.y - gap - c.y).max(t.row));
+    }
+
+    pub(super) fn set_working(&mut self, t: &Theme) {
+        self.working = true;
+        self.error = None;
+        self.layout(t);
+    }
+
+    pub(super) fn set_imported(&mut self, path: PathBuf, book: Option<Book>, t: &Theme) {
+        self.working = false;
+        self.error = None;
+        self.imported_path = Some(path);
+        self.imported_book = book;
+        self.layout(t);
+    }
+
+    pub(super) fn set_error(&mut self, msg: String, t: &Theme) {
+        self.working = false;
+        self.error = Some(msg);
+        self.layout(t);
+    }
+
+    pub(super) fn visual_state(&self) -> (bool, bool, bool) {
+        (self.sheet.is_pressed(), self.primary.is_pressed(), self.close.is_pressed())
+    }
+
+    pub(super) fn draw(&self, cx: &mut DrawCx) {
+        let t = cx.theme;
+        self.sheet.draw(cx);
+        let mut lines = Vec::new();
+        if !self.entry.authors.is_empty() {
+            lines.push(format!("By {}", self.entry.authors));
+        }
+        let kind = match self.entry.open_mode {
+            crate::zen::kindle_lib::OpenMode::Convert => "Kindle book (converts to EPUB in Books/)",
+            crate::zen::kindle_lib::OpenMode::Direct => "DRM-free Kindle book (copies to Books/)",
+            crate::zen::kindle_lib::OpenMode::Unavailable => "Cloud-only (download on Kindle home screen first)",
+        };
+        let size = if self.entry.size_bytes >= 1024 * 1024 {
+            format!(" · {:.1} MB", self.entry.size_bytes as f64 / (1024.0 * 1024.0))
+        } else if self.entry.size_bytes >= 1024 {
+            format!(" · {} KB", self.entry.size_bytes / 1024)
+        } else {
+            String::new()
+        };
+        lines.push(format!("{kind}{size}"));
+        if self.imported_path.is_some() {
+            lines.push("Already in your Books library. Your original Kindle file is unchanged.".to_owned());
+        } else {
+            lines.push("Copies a readable book into Books/ so you read and track it in Library. Original Kindle file stays untouched.".to_owned());
+        }
+        cx.paragraph(&lines.join("\n\n"), t.small, self.text, HAlign::Left);
+        if let Some(err) = &self.error {
+            cx.line(err, t.small.gray(INK), self.note_rect, HAlign::Left);
+        } else if self.working {
+            cx.line("Converting & copying to Books…", t.small.gray(INK2), self.note_rect, HAlign::Left);
+        } else if self.imported_path.is_some() {
+            cx.line("Ready in Books", t.small.gray(INK2), self.note_rect, HAlign::Left);
+        }
+        self.primary.draw(cx);
+        self.close.draw(cx);
+    }
+
+    pub(super) fn on_gesture(&mut self, g: &Gesture) -> Option<KindleImportEvent> {
+        if self.sheet.on_gesture(g) || self.close.on_gesture(g) {
+            return Some(KindleImportEvent::Close);
+        }
+        if self.primary.on_gesture(g) {
+            if let Some(path) = self.imported_path.clone() {
+                return Some(KindleImportEvent::Open(path, self.imported_book.clone().map(Box::new)));
+            }
+            if !self.working && self.entry.open_mode != crate::zen::kindle_lib::OpenMode::Unavailable {
+                return Some(KindleImportEvent::Import);
+            }
+        }
+        None
+    }
 }
 
 #[cfg(test)]

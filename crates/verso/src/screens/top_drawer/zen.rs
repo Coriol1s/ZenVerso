@@ -415,7 +415,9 @@ impl ZenMenu {
             .map(|(i, launch)| match launch {
                 Launch::Button(d) => of(*d),
                 Launch::Break(title) => heading(title),
-                Launch::Folder { title, .. } => button(Icon::Folder, item(title, Act::Open(Sub::Folder(i)))),
+                Launch::Folder { title, icon, .. } => {
+                    button(crate::zen::folder_icon(icon.as_deref()), item(title, Act::Open(Sub::Folder(i))))
+                }
             })
             .collect();
         all.extend(self.pinned.iter().filter_map(|(name, title)| {
@@ -794,14 +796,14 @@ impl TopDrawer {
             let right = Rect::new(open.right(), top, panel.right() - open.right() + extra, tab_h + extra);
             cx.canvas.stroke_rounded_rect(right, round as f32, line, INK);
         }
-        for (i, icon) in TABS.into_iter().enumerate() {
+        for i in 0..TABS.len() {
             let Some(r) = place(Hit::Tab(i)) else { continue };
             if zen.pressed == Some(Hit::Tab(i)) {
                 cx.canvas.fill_rounded_rect(r.inset(t.mm(0.8)), t.radius, FILL);
                 cx.hint(r, RefreshMode::Fast);
             }
             let size = t.mm(if matches!(i, CONTROLS | LAUNCHER | RING) { 6.2 } else { 5.6 });
-            cx.icon(icon, r, size, INK);
+            cx.icon(zen.config.drawer_tab_icon(i), r, size, INK);
         }
         match zen.tab {
             CONTROLS if self.rotation_open => self.draw_rotation(cx),

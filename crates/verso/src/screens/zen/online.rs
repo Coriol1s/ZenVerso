@@ -5,14 +5,17 @@
 use super::{Job, Page, failed};
 use crate::geom::Rect;
 use crate::gfx::{HAlign, Icon};
-use crate::library::Book;
+use crate::library::{Book, covers::CoverImage};
 use crate::platform::{KeyAction, TextInput, Waker};
+use crate::screens::books::{cover_title_style, synopsis_html};
+use crate::screens::dictionary::styled_blocks;
+use crate::screens::paged_text::PagedText;
 use crate::screens::{Action, EventCx, Screen};
 use crate::store::{Catalog, Store};
 use crate::ui::gesture::Gesture;
-use crate::ui::theme::{INK2, Theme};
+use crate::ui::theme::{INK, INK2, PAPER, Theme};
 use crate::ui::widget::DrawCx;
-use crate::ui::widgets::{Keyboard, ListEvent, Row, Segmented, TextField};
+use crate::ui::widgets::{Button, ButtonKind, Keyboard, ListEvent, Row, Segmented, Sheet, TextField};
 use crate::zen::annas::{self, AnnasConfig, SearchResult as AnnasItem};
 use crate::zen::sources::{self, Found, Source};
 use crate::zen::zlibrary::{self, BookItem as ZLibItem, Booklist as ZLibList, Section as ZLibSection, ZLibConfig};
@@ -80,6 +83,10 @@ enum Done {
     ZLibLists(anyhow::Result<Vec<ZLibList>>),
     ZLibLogin(anyhow::Result<ZLibConfig>),
     ZLibDomain(anyhow::Result<String>),
+    ZLibDetails(u64, anyhow::Result<ZLibItem>),
+    ZLibCover(u64, Option<CoverImage>),
+    ZLibDownload(u64, anyhow::Result<(PathBuf, Option<Book>)>),
+    ZLibFavorite(u64, anyhow::Result<()>),
     AnnasSearch(anyhow::Result<(Vec<AnnasItem>, String)>),
     Saved(anyhow::Result<PathBuf>),
 }
@@ -112,6 +119,9 @@ pub struct Online {
     annas_settings: bool,
     annas_results: Option<Result<Vec<AnnasItem>, String>>,
     annas_last_mirror: Option<String>,
+    // Z-Library detail card overlay
+    card: Option<ZLibCard>,
+    card_gen: u64,
     // Shared list state
     items: Vec<Item>,
     jobs: Vec<Job<Done>>,
@@ -179,6 +189,8 @@ impl Online {
             annas_settings: false,
             annas_results: None,
             annas_last_mirror: None,
+            card: None,
+            card_gen: 0,
             items: Vec::new(),
             jobs: Vec::new(),
         };
@@ -425,7 +437,12 @@ impl Online {
             match res {
                 Ok(list) => {
                     for b in list.iter().take(10) {
-                        rows.push(Row::new(b.title.clone()).sub(format!("{} · Z-Library", b.subtitle())).icon(Icon::BookOpen));
+                        rows.push(
+                            Row::new(b.title.clone())
+                                .sub(format!("{} · Z-Library", b.subtitle()))
+                                .icon(Icon::BookOpen)
+                                .chevron(),
+                        );
                         items.push(Item::ZLibBook(b.clone()));
                     }
                 }
@@ -630,7 +647,7 @@ impl Online {
             }
             Some(Ok(books)) => {
                 for b in books {
-                    rows.push(Row::new(b.title.clone()).sub(b.subtitle()).icon(Icon::BookOpen));
+                    rows.push(Row::new(b.title.clone()).sub(b.subtitle()).icon(Icon::BookOpen).chevron());
                     items.push(Item::ZLibBook(b.clone()));
                 }
             }
@@ -714,6 +731,30 @@ impl Online {
             }
         }
     }
+    fn open_zlib_card(&mut self, book: ZLibItem, cx: &mut EventCx) {
+        self.card_gen = self.card_gen.wrapping_add(1);
+        let epoch = self.card_gen;
+        let dir = sources::folder(&self.store);
+        let expected = zlibrary::expected_download_path(&book, &dir);
+        let existing = expected.is_file().then_some(expected);
+        let signed_in = self.zlib.has_auth() || self.zlib.has_email_password();
+        let has_hash = !book.hash.is_empty();
+        let card = ZLibCard::new(epoch, cx.theme, self.screen, book.clone(), existing, signed_in, has_hash, cx.l10n);
+        let (cw, ch) = (card.cover_rect.w.max(1) as u32, card.cover_rect.h.max(1) as u32);
+        self.card = Some(card);
+        if has_hash {
+            let (cfg, b) = (self.zlib.clone(), book.clone());
+            self.start_wifi_job("zlibrary details", move || Done::ZLibDetails(epoch, zlibrary::book_details(&cfg, &b)));
+        }
+        if !book.cover.is_empty() {
+            let cover_url = book.cover.clone();
+            let color = self.store.color_mode();
+            self.start_wifi_job("zlibrary cover", move || {
+                Done::ZLibCover(epoch, zlibrary::fetch_cover(&cover_url, cw, ch, color))
+            });
+        }
+        cx.redraw();
+    }
 }
 
 fn cycle_option(list: &[(&str, &str)], current: &str) -> String {
@@ -741,11 +782,56 @@ impl Screen for Online {
         if self.keyboard.visible {
             self.keyboard.draw(cx);
         }
+        if let Some(card) = &mut self.card {
+            card.draw(cx);
+        }
     }
 
     fn on_gesture(&mut self, g: Gesture, cx: &mut EventCx) -> Action {
         if !matches!(g, Gesture::Move(_)) {
             cx.redraw();
+        }
+        if let Some(card) = &mut self.card {
+            let event = card.on_gesture(&g);
+            match event {
+                Some(ZLibCardEvent::Close) => {
+                    self.card = None;
+                }
+                Some(ZLibCardEvent::Download) => {
+                    let (epoch, book) = (card.epoch, card.book.clone());
+                    let (cfg, dir, store) = (self.zlib.clone(), sources::folder(&self.store), self.store.clone());
+                    card.set_downloading(cx.theme);
+                    cx.toast(format!("Downloading {}…", book.title), None);
+                    self.start_wifi_job("zlibrary download", move || {
+                        let res = zlibrary::download(&cfg, &book, &dir).map(|path| {
+                            let indexed = sources::register_in_library(&store, &path, &book.title, &book.author);
+                            (path, indexed)
+                        });
+                        Done::ZLibDownload(epoch, res)
+                    });
+                }
+                Some(ZLibCardEvent::Open(path, book)) => {
+                    let fallback = card.book.clone();
+                    self.card = None;
+                    let book = book.map(|b| *b).or_else(|| {
+                        sources::find_in_library(&self.store, &path, &fallback.title, &fallback.author)
+                    });
+                    if let Some(book) = book {
+                        return Action::OpenBook(Box::new(book));
+                    }
+                    cx.toast("Couldn't open the downloaded book", None);
+                }
+                Some(ZLibCardEvent::SaveFavorite) => {
+                    let (epoch, book) = (card.epoch, card.book.clone());
+                    let cfg = self.zlib.clone();
+                    card.set_saving_fav(cx.theme);
+                    self.start_wifi_job("zlibrary favorite", move || {
+                        Done::ZLibFavorite(epoch, zlibrary::save_favorite(&cfg, &book))
+                    });
+                }
+                None => {}
+            }
+            return Action::None;
         }
         if self.page.top.on_gesture(&g) {
             return Action::Pop;
@@ -787,9 +873,7 @@ impl Screen for Online {
                 catalog,
             ))),
             Some(Tapped::ZLibBook(book)) => {
-                let (cfg, dir) = (self.zlib.clone(), sources::folder(&self.store));
-                cx.toast(format!("Downloading {}…", book.title), None);
-                self.start_wifi_job("zlibrary download", move || Done::Saved(zlibrary::download(&cfg, &book, &dir)));
+                self.open_zlib_card(book, cx);
                 Action::None
             }
             Some(Tapped::ZLibBooklist(list)) => {
@@ -908,6 +992,13 @@ impl Screen for Online {
     }
 
     fn on_text_input(&mut self, input: &TextInput, cx: &mut EventCx) -> bool {
+        if self.card.is_some() {
+            if matches!(input, TextInput::Dismiss) {
+                self.card = None;
+                cx.redraw();
+            }
+            return true;
+        }
         if !self.keyboard.visible {
             return false;
         }
@@ -921,6 +1012,12 @@ impl Screen for Online {
     }
 
     fn on_key(&mut self, key: KeyAction, cx: &mut EventCx) -> Action {
+        if let Some(card) = &mut self.card {
+            if card.on_key(key) {
+                cx.redraw();
+            }
+            return Action::None;
+        }
         self.page.on_key(key, cx);
         Action::None
     }
@@ -974,6 +1071,83 @@ impl Screen for Online {
                     self.rows(cx.theme);
                 }
                 Done::ZLibDomain(Err(e)) => cx.toast(failed(&e), None),
+                Done::ZLibDetails(epoch, res) => {
+                    let mut fetch_new_cover: Option<(String, u32, u32)> = None;
+                    if let Some(card) = &mut self.card
+                        && card.epoch == epoch
+                    {
+                        match res {
+                            Ok(detailed) => {
+                                let need_cover = card.cover.is_none()
+                                    && card.book.cover.is_empty()
+                                    && !detailed.cover.is_empty();
+                                if need_cover {
+                                    fetch_new_cover = Some((
+                                        detailed.cover.clone(),
+                                        card.cover_rect.w.max(1) as u32,
+                                        card.cover_rect.h.max(1) as u32,
+                                    ));
+                                }
+                                card.set_details(detailed, cx.theme, cx.l10n);
+                            }
+                            Err(_) => {
+                                card.details_finished(cx.theme, cx.l10n);
+                            }
+                        }
+                    }
+                    if let Some((url, cw, ch)) = fetch_new_cover {
+                        let color = self.store.color_mode();
+                        self.start_wifi_job("zlibrary cover", move || {
+                            Done::ZLibCover(epoch, zlibrary::fetch_cover(&url, cw, ch, color))
+                        });
+                    }
+                }
+                Done::ZLibCover(epoch, cover) => {
+                    if let Some(card) = &mut self.card
+                        && card.epoch == epoch
+                    {
+                        card.cover = cover;
+                    }
+                }
+                Done::ZLibDownload(epoch, res) => match res {
+                    Ok((path, indexed)) => {
+                        let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                        cx.toast(format!("{name} is in your library"), Some(Icon::Check));
+                        if let Some(card) = &mut self.card
+                            && card.epoch == epoch
+                        {
+                            card.set_downloaded(path, indexed, cx.theme);
+                        }
+                    }
+                    Err(e) => {
+                        let msg = failed(&e);
+                        cx.toast(format!("Couldn't download: {msg}"), None);
+                        if let Some(card) = &mut self.card
+                            && card.epoch == epoch
+                        {
+                            card.set_download_failed(msg, cx.theme);
+                        }
+                    }
+                },
+                Done::ZLibFavorite(epoch, res) => match res {
+                    Ok(()) => {
+                        cx.toast("Saved to Z-Library Favorites", Some(Icon::Check));
+                        if let Some(card) = &mut self.card
+                            && card.epoch == epoch
+                        {
+                            card.set_saved_fav(cx.theme);
+                        }
+                    }
+                    Err(e) => {
+                        let msg = failed(&e);
+                        cx.toast(format!("Couldn't save: {msg}"), None);
+                        if let Some(card) = &mut self.card
+                            && card.epoch == epoch
+                        {
+                            card.set_fav_failed(msg, cx.theme);
+                        }
+                    }
+                },
                 Done::AnnasSearch(Ok((books, mirror))) => {
                     self.annas_last_mirror = Some(mirror);
                     self.annas_results = Some(Ok(books));
@@ -998,6 +1172,313 @@ impl Screen for Online {
 
     fn busy(&self) -> bool {
         !self.jobs.is_empty()
+    }
+}
+
+enum ZLibCardEvent {
+    Close,
+    Download,
+    Open(PathBuf, Option<Box<Book>>),
+    SaveFavorite,
+}
+
+/// Native Book Detail Card opened when tapping a Z-Library title: displays
+/// cover, metadata, paged synopsis/description, and Download / Open / Save
+/// actions.
+struct ZLibCard {
+    epoch: u64,
+    book: ZLibItem,
+    cover: Option<CoverImage>,
+    details_loading: bool,
+    signed_in: bool,
+    downloading: bool,
+    saving_fav: bool,
+    saved_fav: bool,
+    downloaded_path: Option<PathBuf>,
+    downloaded_book: Option<Book>,
+    note: Option<String>,
+    note_is_error: bool,
+    sheet: Sheet,
+    text: PagedText,
+    primary: Button,
+    secondary: Button,
+    cover_rect: Rect,
+    text_rect: Rect,
+    note_rect: Rect,
+}
+
+impl ZLibCard {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        epoch: u64,
+        t: &Theme,
+        screen: Rect,
+        book: ZLibItem,
+        existing_path: Option<PathBuf>,
+        signed_in: bool,
+        details_loading: bool,
+        l10n: crate::i18n::L10n,
+    ) -> Self {
+        let height = if screen.w > screen.h { screen.h } else { screen.h * 4 / 5 };
+        let sheet = Sheet::open(book.title.clone(), height, screen, t);
+        let text = Self::build_text(&book, details_loading, t, l10n);
+        let note = existing_path.as_ref().map(|_| "Already in your Books library".to_owned());
+        let mut this = Self {
+            epoch,
+            book,
+            cover: None,
+            details_loading,
+            signed_in,
+            downloading: false,
+            saving_fav: false,
+            saved_fav: false,
+            downloaded_path: existing_path,
+            downloaded_book: None,
+            note,
+            note_is_error: false,
+            sheet,
+            text,
+            primary: Button::new("Download", ButtonKind::Primary),
+            secondary: Button::new("Close", ButtonKind::Secondary),
+            cover_rect: Rect::default(),
+            text_rect: Rect::default(),
+            note_rect: Rect::default(),
+        };
+        this.place(t);
+        this
+    }
+
+    fn build_text(book: &ZLibItem, loading: bool, t: &Theme, l10n: crate::i18n::L10n) -> PagedText {
+        let mut lines = Vec::new();
+        if !book.author.is_empty() {
+            lines.push(format!("Author: {}", book.author));
+        }
+        let mut quick = Vec::new();
+        if !book.extension.is_empty() {
+            quick.push(book.extension.to_uppercase());
+        }
+        if !book.filesize.is_empty() {
+            quick.push(book.filesize.clone());
+        }
+        if !book.year.is_empty() && book.year != "0" {
+            quick.push(book.year.clone());
+        }
+        if !book.language.is_empty() {
+            quick.push(book.language.clone());
+        }
+        if !quick.is_empty() {
+            lines.push(quick.join(" · "));
+        }
+        if !book.publisher.is_empty() {
+            lines.push(format!("Publisher: {}", book.publisher));
+        }
+        if !book.pages.is_empty() {
+            lines.push(format!("Pages: {}", book.pages));
+        }
+        if !book.series.is_empty() {
+            lines.push(format!("Series: {}", book.series));
+        }
+        if !book.isbn.is_empty() {
+            lines.push(format!("ISBN: {}", book.isbn));
+        }
+        if !book.rating.is_empty() {
+            lines.push(format!("Rating: {}", book.rating));
+        }
+        let meta = lines.join("\n");
+        let mut blocks: Vec<_> = if meta.is_empty() {
+            Vec::new()
+        } else {
+            styled_blocks(&[crate::dictionary::Block::plain(meta)], t, l10n).collect()
+        };
+        let desc = book.description.trim();
+        if !desc.is_empty() {
+            let is_html = desc
+                .match_indices('<')
+                .any(|(i, _)| desc[i + 1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!'));
+            let html = if is_html { desc.to_owned() } else { synopsis_html(desc) };
+            blocks.extend(styled_blocks(&crate::dictionary::html_blocks(&html), t, l10n));
+        } else if loading {
+            blocks.extend(styled_blocks(&[crate::dictionary::Block::plain("Loading full details…")], t, l10n));
+        }
+        PagedText::new(blocks, "zlibrary details")
+    }
+
+    fn place(&mut self, t: &Theme) {
+        let c = self.sheet.content(t);
+        let gap = t.mm(3.0);
+        let bottom = t.mm(3.0);
+        let btn_y = c.bottom() - bottom - t.button_h;
+        let half = (c.w - gap) / 2;
+
+        let primary_label = if self.downloaded_path.is_some() {
+            "Open".to_owned()
+        } else if self.downloading {
+            "Downloading…".to_owned()
+        } else if !self.book.extension.is_empty() {
+            format!("Download {}", self.book.extension.to_uppercase())
+        } else {
+            "Download".to_owned()
+        };
+        self.primary = Button::new(primary_label, ButtonKind::Primary);
+        self.primary.enabled = !self.downloading;
+
+        let (secondary_label, secondary_enabled) = if self.signed_in {
+            if self.saved_fav {
+                ("Saved", false)
+            } else if self.saving_fav {
+                ("Saving…", false)
+            } else {
+                ("Save", true)
+            }
+        } else {
+            ("Close", true)
+        };
+        self.secondary = Button::new(secondary_label, ButtonKind::Secondary);
+        self.secondary.enabled = secondary_enabled;
+
+        self.secondary.place(Rect::new(c.x, btn_y, half, t.button_h), t);
+        self.primary.place(Rect::new(c.right() - half, btn_y, half, t.button_h), t);
+        self.note_rect = Rect::new(c.x, btn_y - gap - t.row, c.w, t.row);
+
+        let cover_w = t.mm(26.0).min(c.w / 3).max(t.mm(20.0));
+        let cover_h = cover_w * 3 / 2;
+        self.cover_rect = Rect::new(c.x, c.y, cover_w, cover_h);
+        let text_x = self.cover_rect.right() + gap;
+        let floor = self.note_rect.y - gap;
+        self.text_rect = Rect::new(text_x, c.y, (c.right() - text_x).max(1), (floor - c.y).max(1));
+        self.text.place(self.text_rect, t);
+    }
+
+    fn set_details(&mut self, book: ZLibItem, t: &Theme, l10n: crate::i18n::L10n) {
+        self.book = book;
+        self.details_loading = false;
+        self.text = Self::build_text(&self.book, false, t, l10n);
+        self.place(t);
+    }
+
+    fn details_finished(&mut self, t: &Theme, l10n: crate::i18n::L10n) {
+        self.details_loading = false;
+        self.text = Self::build_text(&self.book, false, t, l10n);
+        self.place(t);
+    }
+
+    fn set_downloading(&mut self, t: &Theme) {
+        self.downloading = true;
+        self.note = Some("Downloading to Books…".to_owned());
+        self.note_is_error = false;
+        self.place(t);
+    }
+
+    fn set_downloaded(&mut self, path: PathBuf, book: Option<Book>, t: &Theme) {
+        self.downloading = false;
+        self.downloaded_path = Some(path);
+        self.downloaded_book = book;
+        self.note = Some("In your Books library".to_owned());
+        self.note_is_error = false;
+        self.place(t);
+    }
+
+    fn set_download_failed(&mut self, msg: String, t: &Theme) {
+        self.downloading = false;
+        self.note = Some(msg);
+        self.note_is_error = true;
+        self.place(t);
+    }
+
+    fn set_saving_fav(&mut self, t: &Theme) {
+        self.saving_fav = true;
+        self.place(t);
+    }
+
+    fn set_saved_fav(&mut self, t: &Theme) {
+        self.saving_fav = false;
+        self.saved_fav = true;
+        self.note = Some("Saved to Favorites".to_owned());
+        self.note_is_error = false;
+        self.place(t);
+    }
+
+    fn set_fav_failed(&mut self, msg: String, t: &Theme) {
+        self.saving_fav = false;
+        self.note = Some(msg);
+        self.note_is_error = true;
+        self.place(t);
+    }
+
+    fn draw(&mut self, cx: &mut DrawCx) {
+        let t = cx.theme;
+        self.sheet.draw(cx);
+        if let Some(cover) = &self.cover {
+            cover.blit(cx.canvas, self.cover_rect);
+            cx.canvas.stroke_rounded_rect(self.cover_rect, t.radius, t.border as f32, INK);
+        } else {
+            cx.canvas.fill_rounded_rect(self.cover_rect, t.radius, PAPER);
+            cx.canvas.stroke_rounded_rect(self.cover_rect, t.radius, t.border as f32, INK);
+            let inset = t.mm(2.0).min(self.cover_rect.w / 12);
+            let title_r = Rect::new(
+                self.cover_rect.x + inset,
+                self.cover_rect.y + self.cover_rect.h / 8,
+                self.cover_rect.w - 2 * inset,
+                self.cover_rect.h * 3 / 5,
+            );
+            let style = cover_title_style(cx.text, &self.book.title, title_r.w, t);
+            cx.paragraph(&self.book.title, style, title_r, HAlign::Center);
+            cx.hline(
+                self.cover_rect.y + self.cover_rect.h * 3 / 4,
+                self.cover_rect.x + self.cover_rect.w * 2 / 5,
+                self.cover_rect.x + self.cover_rect.w * 3 / 5,
+                t.hairline,
+                INK,
+            );
+            if !self.book.author.is_empty() {
+                cx.line(
+                    &self.book.author,
+                    t.caption.gray(INK2),
+                    Rect::new(
+                        self.cover_rect.x + inset,
+                        self.cover_rect.bottom() - self.cover_rect.h / 6,
+                        self.cover_rect.w - 2 * inset,
+                        self.cover_rect.h / 8,
+                    ),
+                    HAlign::Center,
+                );
+            }
+        }
+        self.text.draw(cx);
+        if let Some(note) = &self.note {
+            cx.line(note, t.small.gray(if self.note_is_error { INK } else { INK2 }), self.note_rect, HAlign::Left);
+        }
+        self.secondary.draw(cx);
+        self.primary.draw(cx);
+    }
+
+    fn on_gesture(&mut self, g: &Gesture) -> Option<ZLibCardEvent> {
+        if self.sheet.on_gesture(g) {
+            return Some(ZLibCardEvent::Close);
+        }
+        if self.primary.on_gesture(g) {
+            if let Some(path) = self.downloaded_path.clone() {
+                return Some(ZLibCardEvent::Open(path, self.downloaded_book.clone().map(Box::new)));
+            }
+            if !self.downloading {
+                return Some(ZLibCardEvent::Download);
+            }
+        }
+        if self.secondary.on_gesture(g) {
+            if self.signed_in {
+                if !self.saving_fav && !self.saved_fav {
+                    return Some(ZLibCardEvent::SaveFavorite);
+                }
+            } else {
+                return Some(ZLibCardEvent::Close);
+            }
+        }
+        self.text.on_gesture(g);
+        None
+    }
+
+    fn on_key(&mut self, key: KeyAction) -> bool {
+        self.text.on_key(key)
     }
 }
 
@@ -1051,5 +1532,57 @@ impl CloneTap for Option<&Item> {
             Item::AnnasEdit(p) => Some(Tapped::AnnasEdit(*p)),
             Item::Note => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zlib_card_shows_details_and_requires_explicit_download_tap() {
+        let theme = Theme::for_dpi(300);
+        let screen = Rect::new(0, 0, 1236, 1648);
+        let book = ZLibItem {
+            id: "42".into(),
+            hash: "abc123".into(),
+            title: "Dune".into(),
+            author: "Frank Herbert".into(),
+            extension: "epub".into(),
+            filesize: "1.4 MB".into(),
+            year: "1965".into(),
+            language: "English".into(),
+            description: "Set on the desert planet Arrakis.".into(),
+            publisher: "Chilton Books".into(),
+            pages: "412".into(),
+            ..ZLibItem::default()
+        };
+
+        let mut card = ZLibCard::new(1, &theme, screen, book, None, true, false, crate::i18n::L10n::default());
+        assert!(!card.downloading, "opening card must not auto-start download");
+        assert!(card.downloaded_path.is_none());
+
+        let tap = |card: &mut ZLibCard, p: crate::geom::Point| {
+            let _ = card.on_gesture(&Gesture::Down(p));
+            card.on_gesture(&Gesture::Tap(p))
+        };
+
+        // Tapping primary button triggers Download.
+        let primary_center = card.primary.rect().center();
+        assert!(matches!(tap(&mut card, primary_center), Some(ZLibCardEvent::Download)));
+
+        // Marking downloaded switches primary action to Open.
+        let saved = PathBuf::from("/tmp/Dune - Frank Herbert.epub");
+        card.set_downloaded(saved.clone(), None, &theme);
+        assert!(matches!(
+            tap(&mut card, primary_center),
+            Some(ZLibCardEvent::Open(p, None)) if p == saved
+        ));
+
+        // Tapping outside the sheet closes the card.
+        assert!(matches!(
+            tap(&mut card, crate::geom::Point::new(5, 5)),
+            Some(ZLibCardEvent::Close)
+        ));
     }
 }

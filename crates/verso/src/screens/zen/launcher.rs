@@ -36,7 +36,7 @@ impl Launcher {
         let l10n = crate::i18n::L10n::default();
         let button = |d: Do| (config.icon(d), d.label(&config, l10n), Act::Do(d));
         let (title, entries) = match self.folder.and_then(|i| config.launcher.get(i)) {
-            Some(Launch::Folder { title, items }) => (title.clone(), items.iter().copied().map(button).collect()),
+            Some(Launch::Folder { title, items, .. }) => (title.clone(), items.iter().copied().map(button).collect()),
             _ => {
                 let mut all: Vec<_> = config
                     .launcher
@@ -45,7 +45,9 @@ impl Launcher {
                     .filter_map(|(i, launch)| match launch {
                         Launch::Button(d) => Some(button(*d)),
                         Launch::Break(_) => None,
-                        Launch::Folder { title, .. } => Some((Icon::Folder, title.clone(), Act::Folder(i))),
+                        Launch::Folder { title, icon, .. } => {
+                            Some((crate::zen::folder_icon(icon.as_deref()), title.clone(), Act::Folder(i)))
+                        }
                     })
                     .collect();
                 if !all.iter().any(|(_, _, a)| matches!(a, Act::Do(Do::View(Tab::Settings)))) {

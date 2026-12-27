@@ -229,6 +229,7 @@ enum Overlay {
     Name(NameSheet),
     Offer(OfferSheet),
     Crash(CrashSheet),
+    KindleImport(zen_home::KindleImportSheet),
 }
 
 /// The books currently shown in the grid: Home holds its summary's copies,
