@@ -56,6 +56,8 @@ pub struct Request {
     pub plugin: Option<String>,
     /// The entry of KOReader's menu that opens at once, by its id.
     pub menu: Option<String>,
+    /// One of KOReader's actions to run, by its id.
+    pub action: Option<String>,
     /// Only writes where KOReader's menu puts things (`super::menu`).
     pub layout: bool,
 }
@@ -174,6 +176,9 @@ impl Host {
         }
         if let Some(id) = &request.menu {
             command.env("ZEN_MENU", id);
+        }
+        if let Some(id) = &request.action {
+            command.env("ZEN_ACTION", id);
         }
         if request.layout {
             command.env("ZEN_LAYOUT", "1");

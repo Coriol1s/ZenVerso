@@ -203,8 +203,33 @@ impl Pager {
         }
         self.prev.draw(cx);
         self.next.draw(cx);
-        let label = self.label(cx.l10n);
         let t = cx.theme;
+        let paging = crate::zen::paging();
+        let c = self.counter.center();
+        if self.pages > 1 && paging == crate::zen::Paging::Bar {
+            let w = self.counter.w.min(t.mm(24.0)) - t.mm(2.0);
+            let track = Rect::new(c.x - w / 2, c.y - t.mm(0.4), w, t.mm(0.8).max(2));
+            cx.fill(track, crate::ui::theme::LINE);
+            let part = (w / self.pages as i32).max(t.mm(1.5));
+            let x = track.x + (w - part) * self.page as i32 / (self.pages as i32 - 1);
+            cx.fill(Rect::new(x, track.y, part, track.h), INK);
+            return;
+        }
+        if (2..=9).contains(&self.pages) && paging == crate::zen::Paging::Dots {
+            let gap = (self.counter.w / self.pages as i32).min(t.mm(2.6));
+            let from = c.x - gap * (self.pages as i32 - 1) / 2;
+            for i in 0..self.pages {
+                let (x, y) = ((from + gap * i as i32) as f32, c.y as f32);
+                let r = t.mm(0.7) as f32;
+                if i == self.page {
+                    cx.canvas.fill_circle(x, y, r, INK);
+                } else {
+                    cx.canvas.stroke_circle(x, y, r, t.hairline as f32, INK2);
+                }
+            }
+            return;
+        }
+        let label = self.label(cx.l10n);
         let (style, text_rect) = if self.compact {
             (t.body.gray(INK), Rect::new(self.counter.x, self.rect.y, self.counter.w, self.rect.h))
         } else {

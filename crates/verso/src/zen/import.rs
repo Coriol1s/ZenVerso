@@ -3,7 +3,7 @@
 //! are; ZenOS's tab bar, Home widgets and Controls buttons are mapped to
 //! ours, and KOReader's settings seed the plugin host so plugins keep theirs.
 //! The originals are only read.
-use super::{Config, Placed, Stat, Tab, Widget, backup, host};
+use super::{Active, Config, Custom, Do, Placed, Stat, Tab, Target, Widget, backup, host};
 use crate::annotations::lua::{self, Value};
 use crate::screens::top_drawer::Tile;
 use crate::store::Store;
@@ -131,8 +131,76 @@ fn tab(id: &str) -> Option<Tab> {
         "search" => Tab::Search,
         "stats" => Tab::Stats,
         "menu" => Tab::Launcher,
+        "history" => Tab::History,
+        "favorites" => Tab::Favorites,
+        "collections" => Tab::Collections,
+        "languages" => Tab::Languages,
+        "to_be_read" => Tab::ToRead,
+        "continue" => Tab::Continue,
+        "page_left" => Tab::Previous,
+        "page_right" => Tab::Next,
         _ => return None,
     })
+}
+/// ZenOS's own buttons that aren't tiles here.
+fn button(id: &str) -> Option<Do> {
+    Some(match id {
+        "lockdown" => Do::Lockdown,
+        "incognito" => Do::Incognito,
+        "battery" | "battery_stats" => Do::Battery,
+        "launcher" => Do::View(Tab::Launcher),
+        "search" => Do::View(Tab::Search),
+        "home" => Do::View(Tab::Home),
+        "stats" => Do::View(Tab::Stats),
+        _ => return tile(id).filter(|t| *t != Tile::Settings).map(Do::Tile),
+    })
+}
+/// The tabs and buttons the reader made in ZenOS, by id, as shortcuts.
+fn customs(list: Option<&Value>, config: &mut Config) -> BTreeMap<String, Do> {
+    let mut made = BTreeMap::new();
+    let Some(Value::Table(entries)) = list else { return made };
+    for entry in entries.values() {
+        let text = |path: &[&str]| at(entry, path).and_then(Value::string).filter(|s| !s.is_empty()).map(str::to_owned);
+        let Some(id) = text(&["id"]) else { continue };
+        let target = match text(&["type"]).as_deref() {
+            Some("status") => {
+                let tab = match text(&["status"]).as_deref() {
+                    Some("new") => Tab::Unread,
+                    Some("reading") => Tab::Reading,
+                    Some("complete") => Tab::Finished,
+                    Some("abandoned") => Tab::OnHold,
+                    _ => Tab::ToRead,
+                };
+                made.insert(id, Do::View(tab));
+                continue;
+            }
+            Some("quick_setting") => {
+                if let Some(d) = text(&["quick_setting_id"]).and_then(|b| button(&b)) {
+                    made.insert(id, d);
+                }
+                continue;
+            }
+            Some("folder" | "folder_shortcut") => text(&["folder"]).map(|f| Target::Folder(super::collections::device_path(&f))),
+            Some("tag") => text(&["tag"]).map(|t| Target::Genre(crate::library::search::fold(&t))),
+            Some("koreader_menu") => text(&["koreader_menu", "id"]).map(Target::Menu),
+            Some("plugin") => text(&["plugin", "key"]).map(Target::Plugin),
+            _ => at(entry, &["action"]).and_then(|a| a.table().ok()?.keys().find(|k| *k != "settings").cloned()).map(Target::Action),
+        };
+        let (Some(target), Ok(n)) = (target, u8::try_from(config.customs.len())) else { continue };
+        let named = match &target {
+            Target::Genre(t) | Target::Menu(t) | Target::Plugin(t) | Target::Action(t) | Target::Collection(t) => t.clone(),
+            Target::Folder(p) => p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        };
+        let title = text(&["label"]).unwrap_or(named);
+        // Importing again finds the one made before.
+        let same = config.customs.iter().position(|c| c.target == target);
+        let at = same.map_or(n, |i| i as u8);
+        if same.is_none() {
+            config.customs.push(Custom { title, target, icon: 0 });
+        }
+        made.insert(id, Do::View(Tab::Custom(at)));
+    }
+    made
 }
 fn stat(id: &str) -> Option<Stat> {
     Some(match id {
@@ -177,21 +245,55 @@ fn map_zenos(koreader: &Path, config: &mut Config) -> Vec<Tile> {
     let mut tiles = Vec::new();
     if let Some(zen) = load(&dir.join("config.lua")) {
         let nav = at(&zen, &["navbar"]);
+        let own = customs(at(&zen, &["navbar", "custom_tabs"]), config);
         let shown = at(&zen, &["navbar", "show_tabs"]);
         let tabs: Vec<Tab> = list(at(&zen, &["navbar", "tab_order"]))
             .into_iter()
             .filter(|id| on(shown, id) != Some(false))
-            .filter_map(tab)
+            .filter_map(|id| match own.get(id) {
+                Some(Do::View(tab)) => Some(*tab),
+                Some(_) => None,
+                None => tab(id),
+            })
             .collect();
         if !tabs.is_empty() {
             config.tabs = tabs;
         }
         config.tab_labels = on(nav, "show_labels").unwrap_or(config.tab_labels);
+        let look = &mut config.look;
+        look.bar_icons = on(nav, "show_icons").unwrap_or(look.bar_icons);
+        look.bar_border = on(nav, "show_top_border").unwrap_or(look.bar_border);
+        look.active = match (on(nav, "active_tab_filled"), on(nav, "active_tab_outlined")) {
+            (Some(true), _) => Active::Filled,
+            (_, Some(true)) => Active::Outlined,
+            _ => Active::Underline,
+        };
+        let quick = at(&zen, &["quick_settings"]);
+        look.hatch = on(quick, "background_hatching").unwrap_or(look.hatch);
+        look.button_labels = on(quick, "show_labels").unwrap_or(look.button_labels);
+        look.mirrored = on(quick, "flip_lh_rh_icon").unwrap_or(look.mirrored);
+        let features = at(&zen, &["features"]);
+        config.comic_flash = on(features, "reader_flash_cbz").unwrap_or(config.comic_flash);
+        let touch = at(&zen, &["developer"]);
+        config.double_tap = on(touch, "double_tap").unwrap_or(config.double_tap);
+        config.tap_menu = at(&zen, &["developer", "single_tap_action"]).and_then(Value::string) == Some("menu");
+        if let Some(start) = at(&zen, &["navbar", "default_tab"]).and_then(Value::string).and_then(tab) {
+            config.start = start;
+        }
         // Home's clock follows KOReader's own setting, the status bar ZenOS's.
         let reader = load(&koreader.join("settings.reader.lua"));
         let twelve = on(reader.as_ref(), "twelve_hour_clock").or_else(|| on(at(&zen, &["status_bar"]), "time_12h"));
         config.clock_24h = twelve.map_or(config.clock_24h, |twelve| !twelve);
+        let own = customs(at(&zen, &["quick_settings", "custom_buttons"]), config);
         let shown = at(&zen, &["quick_settings", "show_buttons"]);
+        let buttons: Vec<Do> = list(at(&zen, &["quick_settings", "button_order"]))
+            .into_iter()
+            .filter(|id| on(shown, id) != Some(false))
+            .filter_map(|id| own.get(id).copied().or_else(|| button(id)))
+            .collect();
+        if !buttons.is_empty() {
+            config.controls = Some(buttons);
+        }
         tiles = list(at(&zen, &["quick_settings", "button_order"]))
             .into_iter()
             .filter(|id| on(shown, id) != Some(false))
@@ -330,7 +432,8 @@ mod tests {
         std::fs::write(
             zen.join("config.lua"),
             r#"return { ["navbar"] = { ["show_labels"] = false, ["show_tabs"] = { ["authors"] = false, ["series"] = true },
-                ["tab_order"] = { [1] = "books", [2] = "authors", [3] = "series", [4] = "home", [5] = "news" } },
+                ["custom_tabs"] = { [1] = { ["id"] = "ct_1", ["type"] = "plugin", ["label"] = "Manga", ["plugin"] = { ["key"] = "rakuyomi" } } },
+                ["tab_order"] = { [1] = "books", [2] = "authors", [3] = "series", [4] = "home", [5] = "news", [6] = "ct_1" } },
                 ["quick_settings"] = { ["button_order"] = { [1] = "wifi", [2] = "night", [3] = "zlibrary" },
                 ["show_buttons"] = { ["wifi"] = true, ["night"] = true } }, ["status_bar"] = { ["time_12h"] = false } }"#,
         )
@@ -343,7 +446,9 @@ mod tests {
         .unwrap();
         let mut config = Config::default();
         let tiles = map_zenos(dir.path(), &mut config);
-        assert_eq!(config.tabs, [Tab::Library, Tab::Series, Tab::Home]);
+        assert_eq!(config.tabs, [Tab::Library, Tab::Series, Tab::Home, Tab::Custom(0)]);
+        assert_eq!(config.customs[0].target, Target::Plugin("rakuyomi".into()));
+        assert_eq!(config.controls, Some(vec![Do::Tile(Tile::Wifi), Do::Tile(Tile::DarkMode)]));
         assert!(!config.tab_labels && config.clock_24h);
         assert_eq!(config.home.iter().map(|p| p.widget).collect::<Vec<_>>(), [Widget::Quote, Widget::Strip]);
         assert_eq!(tiles, [Tile::Wifi, Tile::DarkMode]);

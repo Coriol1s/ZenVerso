@@ -176,13 +176,21 @@ impl Details {
             .map(|e| format!("\n\n{}", l10n.fmt("book-details-metadata-error", &[("error", e.as_str().into())])))
             .unwrap_or_default();
         let lang = format::language_describe(&book.metadata.language, state.language.as_ref(), l10n);
-        let mut parts = vec![
-            book.metadata.title.clone(),
-            format!("{}{series}", l10n.fmt("book-details-author", &[("author", (&*author).into())])),
-            l10n.fmt("book-details-language", &[("language", lang.into())]),
-            l10n.fmt(status_key, &[("status", status(state, l10n).into())]),
-        ];
-        if let Some(name) = crate::library::format::BookFormat::label(&book.path) {
+        let shown = |key: &str| !crate::zen::hides_detail(key);
+        let series = if shown("series") { series } else { String::new() };
+        let mut parts = vec![book.metadata.title.clone()];
+        if shown("author") {
+            parts.push(format!("{}{series}", l10n.fmt("book-details-author", &[("author", (&*author).into())])));
+        } else if !series.is_empty() {
+            parts.push(series.trim().to_owned());
+        }
+        if shown("language") {
+            parts.push(l10n.fmt("book-details-language", &[("language", lang.into())]));
+        }
+        if shown("status") {
+            parts.push(l10n.fmt(status_key, &[("status", status(state, l10n).into())]));
+        }
+        if let Some(name) = crate::library::format::BookFormat::label(&book.path).filter(|_| shown("format")) {
             parts.push(l10n.fmt("book-details-format", &[("format", name.into())]));
         }
         // The store folder's real path (.kobo/kepub) stays hidden; the file
@@ -192,8 +200,10 @@ impl Details {
         } else {
             book.path.display().to_string()
         };
-        parts.push(format!("{}{err}", l10n.fmt("book-details-file", &[("path", file.into())])));
-        if let Some(stats) = reading_stats(state, l10n) {
+        if shown("file") {
+            parts.push(format!("{}{err}", l10n.fmt("book-details-file", &[("path", file.into())])));
+        }
+        if let Some(stats) = reading_stats(state, l10n).filter(|_| shown("stats")) {
             parts.push(stats);
         }
         let mut details = Self::from_text(t, screen, &l10n.t("book-details-title"), parts.join("\n\n"));

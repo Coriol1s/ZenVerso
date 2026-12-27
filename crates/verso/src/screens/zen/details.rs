@@ -130,11 +130,11 @@ impl Screen for EditDetails {
             self.input.edit(&TextInput::Insert(field(&mut self.edit, i).clone()));
         } else if i == FIELDS.len() && self.job.is_none() {
             let words = format!("{} {}", self.edit.title, self.edit.authors);
-            let wifi = self.store.wifi();
+            let (wifi, store) = (self.store.wifi(), self.store.clone());
             self.job = Some(Job::start(&self.waker, move || {
                 let hold = wifi.hold("book details");
                 let _ = hold.wait_connected(std::time::Duration::from_secs(25));
-                details::look_up(&words)
+                details::look_up(&store, &words)
             }));
         } else if i > FIELDS.len() {
             details::save(&self.store, &self.path, self.edit.clone());

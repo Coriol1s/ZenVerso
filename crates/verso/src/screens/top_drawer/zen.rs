@@ -64,13 +64,15 @@ struct Item {
     act: Act,
     /// Shown as a round button (Launcher).
     icon: Option<Icon>,
+    /// Only words over what follows.
+    heading: bool,
     more: bool,
     check: Option<bool>,
     /// A line under it.
     ends: bool,
 }
 fn item(label: impl Into<String>, act: Act) -> Item {
-    Item { label: label.into(), act, icon: None, more: false, check: None, ends: false }
+    Item { label: label.into(), act, icon: None, heading: false, more: false, check: None, ends: false }
 }
 fn go(label: &str, go: Go) -> Item {
     item(label, Act::Do(DrawerEvent::Zen(go)))
@@ -184,6 +186,8 @@ pub(super) struct ZenMenu {
     /// Controls' buttons that this device has.
     controls: Vec<Do>,
     recent: Vec<String>,
+    /// The book last opened and how far it is read.
+    current: String,
     /// Lockdown leaves only Controls.
     locked: bool,
     pressed: Option<Hit>,
@@ -368,9 +372,10 @@ impl ZenMenu {
     }
     /// The Launcher: its buttons (or an open folder's), pinned plugins, then
     /// the last books read.
-    fn launcher(&self, l10n: L10n) -> Vec<Item> {
+    fn launcher(&self, l10n: L10n, book: Option<&TopDrawerBook>) -> Vec<Item> {
         let button = |icon, item: Item| Item { icon: Some(icon), ..item };
-        let of = |d: Do| button(d.icon(), item(d.label(&self.config, l10n), Act::Do(DrawerEvent::Do(d))));
+        let heading = |text: &str| Item { heading: true, ..item(text, Act::Back) };
+        let of = |d: Do| button(self.config.icon(d), item(d.label(&self.config, l10n), Act::Do(DrawerEvent::Do(d))));
         if let Some(Sub::Folder(i)) = self.sub
             && let Some(Launch::Folder { items, .. }) = self.config.launcher.get(i)
         {
@@ -384,12 +389,16 @@ impl ZenMenu {
             .enumerate()
             .map(|(i, launch)| match launch {
                 Launch::Button(d) => of(*d),
+                Launch::Break(title) => heading(title),
                 Launch::Folder { title, .. } => button(Icon::Folder, item(title, Act::Open(Sub::Folder(i)))),
             })
             .collect();
         all.extend(self.pinned.iter().filter_map(|(name, title)| {
             Some(button(Icon::Pin, go(title, Go::Plugin(self.plugin(name)?))))
         }));
+        if book.is_some() && !self.current.is_empty() {
+            all.insert(0, heading(&self.current));
+        }
         all.extend(self.recent.iter().enumerate().map(|(i, title)| go(title, Go::Recent(i))));
         all
     }
@@ -433,9 +442,14 @@ fn draw_button(cx: &mut DrawCx, r: Rect, icon: Icon, label: &str, on: bool, pres
 impl TopDrawer {
     pub fn with_zen(mut self, t: &Theme, store: Store) -> Self {
         let config = Config::load(&store);
-        let recent = store.home_summary().filter(|_| config.launcher_books).map_or_else(Vec::new, |home| {
+        let home = store.home_summary();
+        let current = home.as_ref().and_then(|h| h.resume()).map_or_else(String::new, |e| {
+            format!("{} · {}%", e.book.metadata.title, (e.status.progress + 50) / 100)
+        });
+        let recent = home.filter(|_| config.launcher_books).map_or_else(Vec::new, |home| {
             home.recents(RECENT).iter().map(|e| e.book.metadata.title.clone()).collect()
         });
+        let first = config.look.launcher_first;
         let locked = crate::zen::lockdown().is_some_and(|l| l.settings);
         let text = TextStyle::new(t.mm(3.75) as f32, Weight::Regular, crate::gfx::Family::Sans);
         self.zen = Some(ZenMenu {
@@ -443,9 +457,10 @@ impl TopDrawer {
             config,
             controls: Vec::new(),
             recent,
+            current,
             locked,
+            tab: if first && !locked { LAUNCHER } else { CONTROLS },
             store,
-            tab: CONTROLS,
             sub: None,
             items: Vec::new(),
             page: 0,
@@ -485,7 +500,8 @@ impl TopDrawer {
         zen.places.clear();
         let n = TABS.len() as i32;
         for i in 0..TABS.len() {
-            let (a, b) = (screen.w * i as i32 / n, screen.w * (i as i32 + 1) / n);
+            let at = if zen.config.look.mirrored { n - 1 - i as i32 } else { i as i32 };
+            let (a, b) = (screen.w * at / n, screen.w * (at + 1) / n);
             if zen.locked && i != CONTROLS {
                 continue;
             }
@@ -522,7 +538,9 @@ impl TopDrawer {
             y += h;
             let side = zen.warm && self.warmth.is_some();
             let has_warmth = self.warmth.is_some();
-            if let Some(slider) = if side { &mut self.warmth } else { &mut self.light } {
+            let sliders = zen.config.look.light_slider;
+            let slider = if side { self.warmth.as_mut() } else { self.light.as_mut() };
+            if let Some(slider) = slider.filter(|_| sliders) {
                 y += t.mm(3.0);
                 let row = Rect::new(screen.x + t.margin, y, screen.w - 2 * t.margin, t.target);
                 let switch_w = t.mm(22.0);
@@ -552,14 +570,23 @@ impl TopDrawer {
             }
         } else if zen.tab == LAUNCHER {
             y = area.y + t.mm(4.0);
-            zen.items = zen.launcher(self.l10n);
-            let n = zen.items.iter().filter(|i| i.icon.is_some()).count();
-            let (rects, h) = buttons(t, Rect { y, ..area }, n);
-            zen.places.extend(rects.into_iter().enumerate().map(|(i, r)| (Hit::Row(i), r)));
-            y += h + t.mm(2.0);
-            for i in n..zen.items.len() {
-                zen.places.push((Hit::Row(i), Rect::new(area.x, y, area.w, t.mm(ROW_MM))));
-                y += t.mm(ROW_MM);
+            zen.items = zen.launcher(self.l10n, self.book.as_ref());
+            let mut i = 0;
+            while i < zen.items.len() {
+                // Buttons up to the next heading or row go together.
+                let n = zen.items[i..].iter().take_while(|i| i.icon.is_some()).count();
+                if n > 0 {
+                    let (rects, h) = buttons(t, Rect { y, ..area }, n);
+                    zen.places.extend(rects.into_iter().enumerate().map(|(k, r)| (Hit::Row(i + k), r)));
+                    y += h + t.mm(2.0);
+                    i += n;
+                    continue;
+                }
+                let empty = zen.items[i].heading && zen.items[i].label.is_empty();
+                let h = if empty { t.mm(1.0) } else { t.mm(ROW_MM) };
+                zen.places.push((Hit::Row(i), Rect::new(area.x, y, area.w, h)));
+                y += h;
+                i += 1;
             }
         } else {
             zen.items = zen.list(self.dark, self.book.as_ref());
@@ -607,6 +634,24 @@ impl TopDrawer {
             return Some(None);
         }
         let hit = zen.pressed?;
+        if let (Gesture::LongPress(_), Hit::Less) = (g, hit) {
+            // Held, minus goes all the way.
+            zen.pressed = None;
+            let slider = if zen.warm && self.warmth.is_some() { &mut self.warmth } else { &mut self.light };
+            slider.as_mut()?.value = 0.0;
+            return Some(Some(DrawerEvent::Light(self.light_levels())));
+        }
+        let held = crate::zen::lockdown().is_some_and(|l| l.hold);
+        if let (Gesture::LongPress(_), Hit::Control(i)) = (g, hit)
+            && held
+        {
+            zen.pressed = None;
+            return Some(match *zen.controls.get(i)? {
+                Do::Lockdown => Some(DrawerEvent::Unlock),
+                Do::Tile(tile) => self.activate(tile),
+                other => Some(DrawerEvent::Do(other)),
+            });
+        }
         if let (Gesture::LongPress(_), Hit::Control(i)) = (g, hit) {
             zen.pressed = None;
             return Some(match zen.controls.get(i)? {
@@ -628,6 +673,7 @@ impl TopDrawer {
         self.outside = false;
         self.replace = true;
         let event = match hit {
+            Hit::Control(_) if held => None,
             Hit::Control(i) => match *zen.controls.get(i)? {
                 Do::Tile(tile) => self.activate(tile),
                 other => Some(DrawerEvent::Do(other)),
@@ -666,6 +712,7 @@ impl TopDrawer {
                 *kept = on.or(*kept);
                 Some(DrawerEvent::Light(self.light_levels()))
             }
+            Hit::Row(i) if zen.items.get(i)?.heading => None,
             Hit::Row(i) => match zen.items.get(i)?.act {
                 Act::Do(event) => Some(event),
                 Act::Open(sub) => {
@@ -704,6 +751,9 @@ impl TopDrawer {
         let (line, round) = (t.hairline as f32, t.mm(1.0));
         let extra = 4 * round;
         let shape = Rect::new(panel.x, panel.y - extra, panel.w, panel.h + extra);
+        if zen.config.look.hatch {
+            cx.canvas.hatch(self.screen, t.mm(2.4), t.hairline, INK3);
+        }
         cx.canvas.fill_rounded_rect(shape, round as f32, PAPER);
         cx.canvas.stroke_rounded_rect(shape, round as f32, line, INK);
         // The open tab is the gap between two boxes that hang from the top.
@@ -711,12 +761,14 @@ impl TopDrawer {
         let place = |hit: Hit| zen.places.iter().find(|(h, _)| *h == hit).map(|(_, r)| *r);
         let open = place(Hit::Tab(zen.tab)).unwrap_or_default();
         let top = panel.y - extra;
-        if zen.tab > 0 {
+        if open.x > panel.x {
             let left = Rect::new(panel.x - extra, top, open.x - panel.x + extra, tab_h + extra);
             cx.canvas.stroke_rounded_rect(left, round as f32, line, INK);
         }
-        let right = Rect::new(open.right(), top, panel.right() - open.right() + extra, tab_h + extra);
-        cx.canvas.stroke_rounded_rect(right, round as f32, line, INK);
+        if open.right() < panel.right() {
+            let right = Rect::new(open.right(), top, panel.right() - open.right() + extra, tab_h + extra);
+            cx.canvas.stroke_rounded_rect(right, round as f32, line, INK);
+        }
         for (i, icon) in TABS.into_iter().enumerate() {
             let Some(r) = place(Hit::Tab(i)) else { continue };
             if zen.pressed == Some(Hit::Tab(i)) {
@@ -733,7 +785,8 @@ impl TopDrawer {
                 for (i, row) in zen.items.iter().enumerate() {
                     let Some(r) = place(Hit::Row(i)) else { continue };
                     if let Some(icon) = row.icon {
-                        draw_button(cx, r, icon, &row.label, false, zen.pressed == Some(Hit::Row(i)), false);
+                        let label = if zen.config.look.button_labels { &*row.label } else { "" };
+                        draw_button(cx, r, icon, label, false, zen.pressed == Some(Hit::Row(i)), false);
                         continue;
                     }
                     if zen.pressed == Some(Hit::Row(i)) {
@@ -747,6 +800,10 @@ impl TopDrawer {
                         if on {
                             cx.icon(Icon::Check, b, size, INK);
                         }
+                    }
+                    if row.heading {
+                        cx.line(&row.label, t.small.weight(Weight::SemiBold), r.inset_xy(t.mm(2.0), 0), HAlign::Left);
+                        continue;
                     }
                     let text = Rect { x: panel.x + t.mm(6.85), w: panel.w - t.mm(13.0), ..r };
                     cx.line(&row.label, zen.text, text, HAlign::Left);
@@ -799,7 +856,8 @@ impl TopDrawer {
             };
             let pending = state == TileState::Pending;
             let pressed = zen.pressed == Some(Hit::Control(i)) && !pending;
-            draw_button(cx, r, control.icon(), &title, state == TileState::On, pressed, pending);
+            let title = if zen.config.look.button_labels { title } else { String::new() };
+            draw_button(cx, r, zen.config.icon(*control), &title, state == TileState::On, pressed, pending);
         }
         let warm = zen.warm && self.warmth.is_some();
         let Some(slider) = (if warm { &self.warmth } else { &self.light }) else { return };

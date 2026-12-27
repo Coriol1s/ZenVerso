@@ -3,11 +3,13 @@
 //! existing Verso and ZenOS setup (`import`), and settings backups (`backup`).
 //! Its screens are in `screens/zen`.
 pub mod backup;
+pub mod battery;
 pub mod collections;
 pub mod details;
 pub mod formats;
 pub mod host;
 pub mod import;
+pub mod look;
 pub mod menu;
 pub mod network;
 pub mod plugins;
@@ -15,6 +17,8 @@ pub mod sources;
 
 /// The launcher script starts the app again on this exit code.
 pub const RESTART: i32 = verso_update::launcher::EXIT_RESTART;
+
+pub use look::{Active, Look, Paging, Slot};
 
 use crate::gfx::Icon;
 use crate::screens::top_drawer::Tile;
@@ -46,11 +50,20 @@ pub enum Tab {
     Status,
     /// The book last read.
     Continue,
+    /// The collection of books to read next.
+    ToRead,
+    Unread,
+    Reading,
+    Finished,
+    OnHold,
+    /// Turn the Library's page.
+    Previous,
+    Next,
     /// `Config::customs[i]`.
     Custom(u8),
 }
 impl Tab {
-    pub const ALL: [Tab; 19] = [
+    pub const ALL: [Tab; 26] = [
         Tab::Home,
         Tab::Library,
         Tab::Books,
@@ -70,6 +83,13 @@ impl Tab {
         Tab::Languages,
         Tab::Status,
         Tab::Continue,
+        Tab::ToRead,
+        Tab::Unread,
+        Tab::Reading,
+        Tab::Finished,
+        Tab::OnHold,
+        Tab::Previous,
+        Tab::Next,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -92,6 +112,13 @@ impl Tab {
             Tab::Languages => "Languages",
             Tab::Status => "Status",
             Tab::Continue => "Continue",
+            Tab::ToRead => "To read",
+            Tab::Unread => "Unread",
+            Tab::Reading => "Reading",
+            Tab::Finished => "Finished",
+            Tab::OnHold => "On hold",
+            Tab::Previous => "Previous",
+            Tab::Next => "Next",
             Tab::Custom(_) => "Shortcut",
         }
     }
@@ -116,6 +143,13 @@ impl Tab {
             Tab::Languages => Icon::Globe,
             Tab::Status => Icon::SquareCheck,
             Tab::Continue => Icon::BookOpen,
+            Tab::ToRead => Icon::ClipboardPaste,
+            Tab::Unread => Icon::Shelves,
+            Tab::Reading => Icon::BookOpen,
+            Tab::Finished => Icon::Check,
+            Tab::OnHold => Icon::ZenSleep,
+            Tab::Previous => Icon::ChevronLeft,
+            Tab::Next => Icon::ChevronRight,
             Tab::Custom(_) => Icon::Pin,
         }
     }
@@ -195,6 +229,7 @@ pub enum Do {
     Lockdown,
     Networks,
     Koreader,
+    Battery,
 }
 impl Do {
     pub fn tile(self) -> Option<Tile> {
@@ -208,6 +243,7 @@ impl Do {
             Do::Lockdown => "Lockdown".into(),
             Do::Networks => "Networks".into(),
             Do::Koreader => "KOReader".into(),
+            Do::Battery => "Battery".into(),
         }
     }
     pub fn icon(self) -> Icon {
@@ -221,6 +257,7 @@ impl Do {
             Do::Incognito => Icon::PinOff,
             Do::Lockdown => Icon::SquareCheck,
             Do::Koreader => Icon::BookOpen,
+            Do::Battery => Icon::ZenSun,
         }
     }
     /// Everything there is to add, the reader's own shortcuts last.
@@ -228,7 +265,7 @@ impl Do {
         let tiles = Tile::ALL.into_iter().filter(|t| *t != Tile::Settings).map(Do::Tile);
         let views = Tab::ALL.into_iter().filter(|t| *t != Tab::Launcher).map(Do::View);
         let own = (0..config.customs.len() as u8).map(|i| Do::View(Tab::Custom(i)));
-        tiles.chain([Do::Networks, Do::Incognito, Do::Lockdown, Do::Koreader]).chain(views).chain(own).collect()
+        tiles.chain([Do::Networks, Do::Incognito, Do::Lockdown, Do::Koreader, Do::Battery]).chain(views).chain(own).collect()
     }
 }
 
@@ -237,7 +274,39 @@ impl Do {
 pub struct Custom {
     pub title: String,
     pub target: Target,
+    /// Its place in `ICONS`.
+    #[serde(default)]
+    pub icon: u8,
 }
+/// The parts of a book's Details that can be left out.
+pub const DETAILS: [(&str, &str); 7] = [
+    ("author", "Author"),
+    ("series", "Series"),
+    ("language", "Language"),
+    ("status", "Status"),
+    ("format", "Format"),
+    ("file", "File"),
+    ("stats", "Reading statistics"),
+];
+/// The icons a shortcut can have.
+pub const ICONS: [Icon; 16] = [
+    Icon::Pin,
+    Icon::BookOpen,
+    Icon::Library,
+    Icon::Folder,
+    Icon::Bookmark,
+    Icon::Tags,
+    Icon::Globe,
+    Icon::Search,
+    Icon::Stats,
+    Icon::Highlighter,
+    Icon::Plug,
+    Icon::Sync,
+    Icon::Launcher,
+    Icon::ZenTools,
+    Icon::Moon,
+    Icon::List,
+];
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Target {
@@ -245,6 +314,8 @@ pub enum Target {
     Plugin(String),
     /// An entry of KOReader's menu, by its id.
     Menu(String),
+    /// One of KOReader's actions, by its id.
+    Action(String),
     Folder(PathBuf),
     /// A genre's key in `Groups`.
     Genre(String),
@@ -256,6 +327,8 @@ pub enum Target {
 #[serde(rename_all = "snake_case")]
 pub enum Launch {
     Button(Do),
+    /// Starts a new row, under a title if it has one.
+    Break(String),
     Folder { title: String, items: Vec<Do> },
 }
 
@@ -281,6 +354,8 @@ pub struct Schedule {
     /// Brightness and warmth by day and in the evening.
     pub day: (u8, u8),
     pub evening: (u8, u8),
+    /// Evening is when night mode is on, not a time.
+    pub with_dark: bool,
 }
 impl Default for Schedule {
     fn default() -> Self {
@@ -292,6 +367,7 @@ impl Default for Schedule {
             until: 7 * 60,
             day: (12, 4),
             evening: (6, 16),
+            with_dark: false,
         }
     }
 }
@@ -320,10 +396,18 @@ pub struct Lockdown {
     pub context: bool,
     /// Holding a word does nothing.
     pub lookup: bool,
+    /// The round buttons work only held.
+    pub hold: bool,
+    /// Swiping up in a book does nothing.
+    pub swipe: bool,
+    /// Only single words can be selected.
+    pub passages: bool,
+    /// Library covers and rows are larger.
+    pub magnify: bool,
 }
 impl Default for Lockdown {
     fn default() -> Self {
-        Self { on: false, settings: true, context: true, lookup: false }
+        Self { on: false, settings: true, context: true, lookup: false, hold: false, swipe: false, passages: false, magnify: false }
     }
 }
 
@@ -344,13 +428,74 @@ pub fn plain_themes() -> (Tone, Tone) {
     (Tone::default(), Tone { paper: 0, ink: 100 })
 }
 
+/// Where a Home widget's books come from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    Recent,
+    /// A `ReadingStatus` key.
+    Status(String),
+    Collection(String),
+    Genre(String),
+    Folder(PathBuf),
+}
+impl Source {
+    pub fn label(&self) -> String {
+        match self {
+            Source::Recent => "Recent".into(),
+            Source::Status(key) => match key.as_str() {
+                "unread" => "Unread".into(),
+                "reading" => "Reading".into(),
+                "finished" => "Finished".into(),
+                _ => "On hold".into(),
+            },
+            Source::Collection(name) | Source::Genre(name) => name.clone(),
+            Source::Folder(path) => path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(),
+        }
+    }
+}
+/// Reading goals beyond Verso's daily one; 0 is off. Times are in minutes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Goals {
+    pub week_pages: u32,
+    pub week_mins: u32,
+    pub month_pages: u32,
+    pub month_mins: u32,
+    pub month_books: u32,
+    pub year_pages: u32,
+    pub year_mins: u32,
+    pub year_books: u32,
+}
+/// What swiping up from the bottom opens in a book.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwipeUp {
+    #[default]
+    Menu,
+    Pages,
+    Nothing,
+}
+/// A reader theme to pick by name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Theme {
+    pub name: String,
+    pub tone: Tone,
+    /// The book font it sets; None leaves the font.
+    pub font: Option<String>,
+}
+
 /// What code far from any `Store` asks about the configuration.
 #[derive(Clone, Debug, Default)]
 struct Live {
     hidden: Vec<String>,
+    details: Vec<String>,
     incognito: bool,
     lockdown: Lockdown,
     themes: (Tone, Tone),
+    look: Look,
+    swipe_up: SwipeUp,
+    comic_flash: bool,
 }
 static LIVE: std::sync::RwLock<Option<Live>> = std::sync::RwLock::new(None);
 fn live<T>(read: impl FnOnce(&Live) -> T) -> Option<T> {
@@ -359,6 +504,10 @@ fn live<T>(read: impl FnOnce(&Live) -> T) -> Option<T> {
 /// The Library leaves this book's format out.
 pub fn is_hidden(path: &std::path::Path) -> bool {
     live(|l| !l.hidden.is_empty() && formats::kind(path).is_some_and(|k| l.hidden.iter().any(|h| h == k))) == Some(true)
+}
+/// A book's Details leave this part out.
+pub fn hides_detail(key: &str) -> bool {
+    live(|l| l.details.iter().any(|d| d == key)) == Some(true)
 }
 /// Reading leaves no trace in History and the statistics.
 pub fn incognito() -> bool {
@@ -369,8 +518,40 @@ static SCHEDULE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 pub fn schedule_changed() -> bool {
     SCHEDULE.load(std::sync::atomic::Ordering::Relaxed)
 }
+pub fn check_schedule() {
+    if !cfg!(test) {
+        SCHEDULE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 pub fn take_schedule_changed() -> bool {
     SCHEDULE.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+/// Covers across and down in the Library, and its list's rows, where chosen.
+pub fn grid(wide: bool) -> (Option<usize>, Option<usize>) {
+    let some = |n: u8| (n > 0).then_some(usize::from(n));
+    if lockdown().is_some_and(|l| l.magnify) {
+        return (Some(if wide { 3 } else { 2 }), Some(2));
+    }
+    live(|l| if wide { l.look.grid_wide } else { l.look.grid }).map_or((None, None), |(c, r)| (some(c), some(r)))
+}
+pub fn list_rows() -> Option<i32> {
+    if lockdown().is_some_and(|l| l.magnify) {
+        return Some(4);
+    }
+    live(|l| i32::from(l.look.list_rows)).filter(|n| *n > 0)
+}
+/// What a swipe up in a book opens.
+pub fn swipe_up() -> SwipeUp {
+    if lockdown().is_some_and(|l| l.swipe) {
+        return SwipeUp::Nothing;
+    }
+    live(|l| l.swipe_up).unwrap_or_default()
+}
+pub fn comic_flash() -> bool {
+    live(|l| l.comic_flash) == Some(true)
+}
+pub fn paging() -> Paging {
+    live(|l| l.look.paging).unwrap_or_default()
 }
 /// The reader page's tones, unless they are plain black on white.
 pub fn tone(dark: bool) -> Option<Tone> {
@@ -413,6 +594,8 @@ pub struct Config {
     pub schedule: Schedule,
     pub lockdown: Lockdown,
     pub incognito: bool,
+    /// Parts left out of a book's Details (`DETAILS`).
+    pub hidden_details: Vec<String>,
     /// Formats left out of the Library (`formats::KINDS`).
     pub hidden_formats: Vec<String>,
     /// Library's look is kept for each view on its own, in `views`.
@@ -420,6 +603,36 @@ pub struct Config {
     pub views: std::collections::BTreeMap<String, crate::store::LibraryView>,
     /// In a folder, books of one series share a tile.
     pub series_folders: bool,
+    pub sorts: std::collections::BTreeMap<String, crate::library::sort::Sort>,
+    /// A folder lists the books of the folders inside it too.
+    pub flatten: bool,
+    /// A `ReadingStatus` key: folders and All books show only those.
+    pub filter: Option<String>,
+    pub double_tap: bool,
+    /// With `double_tap`: one tap opens the book's menu.
+    pub tap_menu: bool,
+    /// Unread books count as To read.
+    pub new_to_read: bool,
+    /// A book whose file changed since it was read is marked New.
+    pub updated_new: bool,
+    pub look: Look,
+    /// The view the app opens on.
+    pub start: Tab,
+    pub featured: Source,
+    pub featured_text: bool,
+    #[serde(deserialize_with = "known")]
+    pub strip: Vec<Source>,
+    pub goals: Goals,
+    /// Minutes until Incognito ends by itself, and when it does (Unix time).
+    pub incognito_mins: u16,
+    pub incognito_until: u64,
+    /// Seconds before a screenshot.
+    pub countdown: u8,
+    pub swipe_up: SwipeUp,
+    /// Comics flash at every page.
+    pub comic_flash: bool,
+    #[serde(deserialize_with = "known")]
+    pub saved_themes: Vec<Theme>,
     pub badge_favorite: bool,
     pub badge_new: bool,
     /// The page's tones by day and at night.
@@ -451,9 +664,29 @@ impl Default for Config {
             lockdown: Lockdown::default(),
             incognito: false,
             hidden_formats: Vec::new(),
+            hidden_details: Vec::new(),
             view_per_tab: false,
             views: Default::default(),
             series_folders: false,
+            sorts: Default::default(),
+            flatten: false,
+            filter: None,
+            double_tap: false,
+            tap_menu: false,
+            new_to_read: true,
+            updated_new: false,
+            look: Look::default(),
+            start: Tab::Home,
+            featured: Source::Recent,
+            featured_text: false,
+            strip: vec![Source::Recent],
+            goals: Goals::default(),
+            incognito_mins: 0,
+            incognito_until: 0,
+            countdown: 3,
+            swipe_up: SwipeUp::Menu,
+            comic_flash: false,
+            saved_themes: Vec::new(),
             badge_favorite: true,
             badge_new: false,
             themes: plain_themes(),
@@ -480,11 +713,14 @@ impl Config {
         let mut config: Self =
             std::fs::read(Self::path(store)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         config.fix();
+        if config.incognito && config.incognito_until > 0 && crate::update::unix_now() >= config.incognito_until {
+            config.incognito = false;
+        }
         config.publish();
         config
     }
     fn publish(&self) {
-        let live = Live { hidden: self.hidden_formats.clone(), incognito: self.incognito, lockdown: self.lockdown, themes: self.themes };
+        let live = Live { hidden: self.hidden_formats.clone(), details: self.hidden_details.clone(), incognito: self.incognito, lockdown: self.lockdown, themes: self.themes, look: self.look.clone(), swipe_up: self.swipe_up, comic_flash: self.comic_flash };
         *LIVE.write().unwrap_or_else(|e| e.into_inner()) = Some(live);
     }
     pub fn tab_label(&self, tab: Tab) -> String {
@@ -492,6 +728,27 @@ impl Config {
             Tab::Custom(i) => self.customs.get(usize::from(i)).map_or_else(String::new, |c| c.title.clone()),
             tab => tab.label().into(),
         }
+    }
+    pub fn icon(&self, d: Do) -> Icon {
+        match d {
+            Do::View(tab) => self.tab_icon(tab),
+            d => d.icon(),
+        }
+    }
+    pub fn tab_icon(&self, tab: Tab) -> Icon {
+        match tab {
+            Tab::Custom(i) => {
+                let icon = self.customs.get(usize::from(i)).map_or(0, |c| usize::from(c.icon));
+                ICONS.get(icon).copied().unwrap_or(Icon::Pin)
+            }
+            tab => tab.icon(),
+        }
+    }
+    /// Turns Incognito on or off, with its own end when one is set.
+    pub fn toggle_incognito(&mut self) {
+        self.incognito = !self.incognito;
+        let mins = u64::from(self.incognito_mins);
+        self.incognito_until = if mins > 0 { crate::update::unix_now() + mins * 60 } else { 0 };
     }
     /// Controls' buttons, from the drawer's tiles until they are chosen here.
     pub fn controls(&self, store: &Store) -> Vec<Do> {
@@ -519,6 +776,7 @@ impl Config {
         self.controls.iter_mut().for_each(|c| c.retain_mut(kept));
         self.launcher.retain_mut(|l| match l {
             Launch::Button(d) => kept(d),
+            Launch::Break(_) => true,
             Launch::Folder { items, .. } => {
                 items.retain_mut(kept);
                 true
@@ -536,6 +794,11 @@ impl Config {
         let customs = self.customs.len();
         self.tabs.retain(|t| !matches!(t, Tab::Custom(i) if usize::from(*i) >= customs));
         self.stats.truncate(3);
+        if self.strip.is_empty() {
+            self.strip.push(Source::Recent);
+        }
+        self.strip.truncate(7);
+        self.look.bar_icon_size = self.look.bar_icon_size.clamp(1, 3);
         self.quote_size = self.quote_size.clamp(6.0, 40.0);
         let mut seen = Vec::new();
         self.home.retain(|p| !seen.contains(&p.widget) && { seen.push(p.widget); true });
@@ -553,10 +816,10 @@ impl Config {
     }
     pub fn update(store: &Store, edit: impl FnOnce(&mut Self)) -> Self {
         let mut config = Self::load(store);
-        let schedule = config.schedule.clone();
+        let before = (config.schedule.clone(), config.incognito_until);
         edit(&mut config);
-        if config.schedule != schedule {
-            SCHEDULE.store(true, std::sync::atomic::Ordering::Relaxed);
+        if (config.schedule.clone(), config.incognito_until) != before {
+            check_schedule();
         }
         config.save(store);
         Self::load(store)
@@ -620,7 +883,7 @@ mod tests {
 
     #[test]
     fn a_removed_shortcut_leaves_the_others_in_place() {
-        let custom = |t: &str| Custom { title: t.into(), target: Target::Plugin(t.into()) };
+        let custom = |t: &str| Custom { title: t.into(), target: Target::Plugin(t.into()), icon: 0 };
         let mut c = Config { customs: vec![custom("a"), custom("b")], ..Config::default() };
         c.tabs = vec![Tab::Home, Tab::Custom(0), Tab::Custom(1)];
         c.controls = Some(vec![Do::View(Tab::Custom(1))]);

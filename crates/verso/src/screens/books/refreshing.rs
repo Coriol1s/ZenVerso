@@ -63,7 +63,8 @@ impl Books {
         self.back.enabled = !top_level;
         self.new_folder.enabled = self.navigation.folder.as_deref().is_some_and(|p| self.folder_creatable(p));
         let in_groups = in_library && self.in_groups();
-        self.folders = if in_library && !in_groups {
+        let flat = in_library && !in_groups && self.flattens() && self.navigation.folder.is_some();
+        self.folders = if in_library && !in_groups && !flat {
             self.collections.children(self.navigation.folder.as_deref())
         } else {
             Vec::new()
@@ -98,9 +99,18 @@ impl Books {
                     .collect()
             } else {
                 // The hierarchy was built from this index: its positions hold.
-                folder.map_or_else(Vec::new, |f| f.indices.clone())
+                match &self.navigation.folder {
+                    Some(root) if flat => {
+                        let inside = self.collections.folders.iter().filter(|(p, _)| p.starts_with(root));
+                        inside.flat_map(|(_, f)| f.indices.iter().copied()).collect()
+                    }
+                    _ => folder.map_or_else(Vec::new, |f| f.indices.clone()),
+                }
             }
         };
+        if in_library && matches!(self.navigation.browse, Browse::Folders | Browse::Books) {
+            self.filter_status(&mut shown);
+        }
         if in_library && !in_groups && self.zen.as_ref().is_some_and(|z| z.series_folders()) {
             self.fold_series(&mut shown);
         }
@@ -572,7 +582,8 @@ impl Books {
         }
         log::info!("library sort: {sort:?}");
         self.sort = sort;
-        self.choices_unsaved = true;
+        self.choices_unsaved = !self.zen.as_ref().is_some_and(|z| z.view_per_tab());
+        self.keep_view();
         self.warm_seq = self.warm_seq.wrapping_add(1);
         let previous = self.grid.rect();
         self.pager.page = 0;
@@ -592,7 +603,7 @@ impl Books {
         }
         let previous = self.grid.rect();
         self.switch_view(view, cx.theme);
-        self.choices_unsaved = true;
+        self.choices_unsaved = !self.zen.as_ref().is_some_and(|z| z.view_per_tab());
         self.keep_view();
         self.refresh_grid(cx, previous);
     }

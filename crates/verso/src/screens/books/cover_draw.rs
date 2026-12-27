@@ -24,13 +24,15 @@ pub(super) fn library_grid_dims(screen: Rect, t: &Theme) -> (usize, usize) {
     } else {
         ((content_w / t.mm(24.5)).clamp(4, 8) as usize, 3)
     };
+    let (chosen_cols, chosen_rows) = crate::zen::grid(landscape);
+    let cols = chosen_cols.unwrap_or(cols);
     let (gap_x, gap_y) = library_grid_gaps(cols, t);
     let cell_w = (content_w - gap_x * (cols as i32 - 1)) / cols as i32;
     let cell_h = cell_w * 3 / 2 + t.mm(LIBRARY_BOOK_LABELS_MM) + gap_y;
     let top = t.top_bar + t.mm(LIBRARY_HEADER_TOP_MM) + t.mm(LIBRARY_HEADER_H_MM) + t.mm(LIBRARY_HEADER_GAP_MM);
     let grid_h = screen.h - top - t.margin + gap_y;
     let rows = ((grid_h + cell_h / 2) / cell_h.max(1)).max(min_rows) as usize;
-    (cols, rows)
+    (cols, chosen_rows.unwrap_or(rows))
 }
 
 pub(super) fn library_grid_gaps(cols: usize, t: &Theme) -> (i32, i32) {

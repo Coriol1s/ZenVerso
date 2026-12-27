@@ -13,6 +13,12 @@ a plugin or one of its lists.
     <td><img src="docs/images/zen-tools.png" alt="Pull-down menu, Tools tab with plugins" /></td>
   </tr>
   <tr><td align="center">Home</td><td align="center">Controls</td><td align="center">Tools: your plugins</td></tr>
+  <tr>
+    <td><img src="docs/images/zen-settings.png" alt="The settings window" /></td>
+    <td><img src="docs/images/zen-library.png" alt="Library with folders and covers" /></td>
+    <td><img src="docs/images/zen-pages.png" alt="Nine pages of a book as small pictures" /></td>
+  </tr>
+  <tr><td align="center">Settings</td><td align="center">Library</td><td align="center">Page browser</td></tr>
 </table>
 
 **Contents:** [Install](#install) · [First start](#first-start-bring-your-setup-over) ·
@@ -102,8 +108,8 @@ Swipe up or tap the arrow to close it.
 | **9. Home** (house) | Back to Home from anywhere, closing the open book |
 
 **While reading:** tap the middle of the page for the reader's own menu (text size, contents,
-**Pages**, bookmarks, search). *Pages* shows nine pages at a time as small pictures; tap one to
-go there. Hold a word to look it up, or drag to highlight.
+**Pages**, bookmarks, search). *Pages* shows nine pages at a time as pictures; tap one to go there,
+**+** for larger pictures, or the bookmark for bookmarked pages only. Hold a word to look it up, or drag to highlight.
 
 ### The settings window
 
@@ -112,15 +118,24 @@ Tap the **ring tab**. Everything below is in it, and the magnifier at the top se
 | To do this | Go to |
 | --- | --- |
 | Change Home's widgets, order and sizes, or save presets | *Home* |
+| Choose the featured book, several book strips, longer goals, the status line | *Home* |
+| Change the grid, the list, covers and the page counter | *Library* → *Layout* |
+| Show only one reading status, or everything inside a folder | *Library* |
+| Double tap to open books | *Library* → *Double tap to open* |
+| Give each folder and tab its own look and sort | *Library* → *A view for each place* |
 | Hide books by format | *Library* → *Formats to show* |
 | Make or delete collections | *Library* → *Collections* |
 | Show New and Favorites marks, or series as folders | *Library* |
 | Set the page and text tones for day and night | *Reader* → *Reader themes* |
-| Choose the bottom tabs | *Interface* → *Tab bar* |
+| Choose what swiping up opens in a book | *Reader* |
+| Choose the bottom tabs, their style and the start tab | *Interface* → *Tab bar* |
 | Choose the round buttons | *Interface* → *Controls* |
 | Choose the Launcher's buttons and folders | *Interface* → *Launcher* |
-| Make a shortcut to a plugin, folder, genre or collection | *Interface* → *Your shortcuts* |
+| Make a shortcut to a plugin, KOReader action, folder, genre or collection | *Interface* → *Your shortcuts* |
 | Use your own icons | Put `.svg` files in `zenverso/data/icons` |
+| Set a wallpaper | Put `wallpaper.jpg` in `zenverso/data`, then *Interface* → *Wallpaper strength* |
+| Give a folder a picture | Put `cover.jpg` in the folder |
+| See the battery's history | *General* → *Battery* |
 | Pick a Wi-Fi network | *General* → *Wi-Fi networks* |
 | Set light, warmth and night mode by the clock | *General* |
 | Read without a trace (Incognito), or lock the app (Lockdown) | *Extras* |
@@ -129,7 +144,7 @@ Tap the **ring tab**. Everything below is in it, and the magnifier at the top se
 In a list, tap a row's **circle** to turn it on or off and the **arrows** to move it.
 
 **Hold a book** to mark it finished, pin it to Home, add it to Favorites or a collection, or
-**edit its details**. Details can be looked up at Open Library and Google Books. The book's file
+**edit its details**. Details can be looked up at Open Library, Google Books and, with your token from ZenOS, Hardcover. The book's file
 is never changed.
 
 **Lockdown** leaves only Controls in the menu. To unlock, *hold* the Lockdown button there.
@@ -218,7 +233,9 @@ and publishes it; Kindles then offer it.
 ## Limits
 
 - Home widgets that other KOReader plugins draw into ZenOS's Home cannot be shown here.
-- ZenOS's pinned pages are the reader's bookmarks here.
+- ZenOS's pinned pages are bookmarked pages here: *Pages* → the bookmark.
+- Not in this version: accent colours (they only show on colour screens), writing details into
+  the EPUB file itself, and choosing a new cover for a book.
 - Choosing a Wi-Fi network needs KOReader in the `koreader` folder.
 - Only one app can use the screen: exit KOReader or Verso before starting ZenVerso.
 - KOReader keeps its own highlights. Highlights made in ZenVerso are not in KOReader's

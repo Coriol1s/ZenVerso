@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const FAVORITES: &str = "Favorites";
+pub const TO_READ: &str = "To read";
+/// Always there, in this order.
+pub const FIXED: [&str; 2] = [FAVORITES, TO_READ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Collection {
@@ -22,8 +25,10 @@ impl Shelves {
     pub fn load(store: &Store) -> Self {
         let read = std::fs::read(Self::path(&store.root())).ok();
         let mut shelves: Self = read.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        if !shelves.0.iter().any(|c| c.name == FAVORITES) {
-            shelves.0.insert(0, Collection { name: FAVORITES.into(), books: Vec::new() });
+        for (at, name) in FIXED.into_iter().enumerate() {
+            if !shelves.0.iter().any(|c| c.name == name) {
+                shelves.0.insert(at.min(shelves.0.len()), Collection { name: name.into(), books: Vec::new() });
+            }
         }
         shelves
     }
@@ -62,15 +67,19 @@ impl Shelves {
                 })
                 .collect();
             listed.sort();
-            let name = if name == "favorites" { FAVORITES } else { name };
+            let name = match name.to_lowercase().as_str() {
+                "favorites" => FAVORITES,
+                "to be read" | "tbr" | "to read" => TO_READ,
+                _ => name,
+            };
             shelves.0.push(Collection { name: name.into(), books: listed.into_iter().map(|(_, b)| b).collect() });
         }
-        shelves.0.sort_by_key(|c| (c.name != FAVORITES, c.name.to_lowercase()));
+        shelves.0.sort_by_key(|c| (c.name != FAVORITES, c.name != TO_READ, c.name.to_lowercase()));
         Some(shelves)
     }
 }
 /// KOReader also names the storage by its unwrapped mount.
-fn device_path(path: &str) -> PathBuf {
+pub(super) fn device_path(path: &str) -> PathBuf {
     path.strip_prefix("/mnt/base-us/").map_or_else(|| path.into(), |rest| Path::new("/mnt/us").join(rest))
 }
 

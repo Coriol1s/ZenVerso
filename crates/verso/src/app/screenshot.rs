@@ -152,8 +152,11 @@ impl App {
     /// reader so. A tap during a countdown starts it again.
     pub(super) fn arm_screenshot(&mut self) {
         let now = Instant::now();
-        let due = now + SCREENSHOT_DELAY;
-        let text = self.l10n.count("screenshot-countdown", SCREENSHOT_DELAY.as_secs() as usize);
+        let chosen = self.services.as_ref().filter(|_| !cfg!(test)).map(|s| crate::zen::Config::load(&s.store).countdown);
+        // At least the moment the menu needs to go.
+        let delay = chosen.map_or(SCREENSHOT_DELAY, |secs| std::time::Duration::from_secs(u64::from(secs.clamp(1, 10))));
+        let due = now + delay;
+        let text = self.l10n.count("screenshot-countdown", delay.as_secs() as usize);
         // The pill stays until the capture; `Toast::new`'s own life would
         // end it first.
         self.toast = Some(Toast { until: due, ..Toast::new(text, None, now) });

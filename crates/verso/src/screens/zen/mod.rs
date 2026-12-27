@@ -1,5 +1,6 @@
 //! ZenVerso's own screens: plugins and the panel they run in, the launcher,
 //! highlights across books, online book search, and layout and setup.
+pub mod battery;
 pub mod details;
 pub mod highlights;
 pub mod launcher;

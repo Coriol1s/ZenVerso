@@ -258,6 +258,36 @@ impl Canvas {
     }
 
     /// Replaces the whole canvas with a cached grayscale page.
+    /// Slanted lines of `width`, `gap` apart, over `rect`.
+    pub fn hatch(&mut self, rect: Rect, gap: i32, width: i32, gray: u8) {
+        let bounds = self.bounds();
+        let Some(r) = rect.intersect(&bounds) else { return };
+        for y in r.y..r.bottom() {
+            for x in (r.x..r.right()).filter(|x| (x + y) % gap.max(2) < width) {
+                let at = (y * bounds.w + x) as usize;
+                match &mut self.pixels {
+                    Pixels::Gray(p) => p[at] = gray,
+                    Pixels::Rgba(p) => p[at * 4..at * 4 + 3].fill(gray),
+                }
+            }
+        }
+    }
+    /// Halfway to white, in `rect`.
+    pub fn pale(&mut self, rect: Rect) {
+        let bounds = self.bounds();
+        let Some(r) = rect.intersect(&bounds) else { return };
+        let up = |v: &mut u8| *v = 128 + *v / 2;
+        for y in r.y..r.bottom() {
+            let from = (y * bounds.w + r.x) as usize;
+            let row = from..from + r.w as usize;
+            match &mut self.pixels {
+                Pixels::Gray(p) => p[row].iter_mut().for_each(up),
+                Pixels::Rgba(p) => {
+                    p[row.start * 4..row.end * 4].as_chunks_mut::<4>().0.iter_mut().for_each(|c| c[..3].iter_mut().for_each(up));
+                }
+            }
+        }
+    }
     /// Puts every level of what is drawn so far through `map`, each colour
     /// channel on its own.
     pub fn map_levels(&mut self, map: &[u8; 256]) {

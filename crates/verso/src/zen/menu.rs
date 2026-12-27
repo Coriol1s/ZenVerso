@@ -26,6 +26,11 @@ fn file(store: &Store) -> PathBuf {
 pub fn load(store: &Store) -> Vec<Entry> {
     parse(&std::fs::read_to_string(file(store)).unwrap_or_default())
 }
+/// KOReader's actions, id and title.
+pub fn actions(store: &Store) -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(host::home(store).join("actions.tsv")).unwrap_or_default();
+    text.lines().filter_map(|l| l.split_once('\t')).map(|(id, title)| (id.to_owned(), title.to_owned())).collect()
+}
 fn parse(text: &str) -> Vec<Entry> {
     let entry = |line: &str| {
         let mut parts = line.split('\t').map(str::to_owned);
@@ -40,6 +45,9 @@ fn stale(store: &Store) -> bool {
     let Some(koreader) = host::koreader() else { return false };
     let home = host::home(store);
     let read = time(file(store));
+    if !home.join("actions.tsv").is_file() {
+        return true;
+    }
     [koreader.join("plugins"), home.join("plugins"), home.join("settings/filemanager_menu_order.lua")]
         .into_iter()
         .any(|p| time(p) >= read)

@@ -299,7 +299,7 @@ impl SelectionState {
                 true
             }
             Gesture::Move(p) if self.captured => {
-                if self.dragging {
+                if self.dragging && !crate::zen::lockdown().is_some_and(|l| l.passages) {
                     self.moved = true;
                     self.focus(p, context, worker);
                 }

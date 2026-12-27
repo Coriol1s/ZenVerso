@@ -38,6 +38,7 @@ impl Books {
         self.navigation.set_page(self.pager.page);
         self.navigation.folder =
             folder.or_else(|| self.collections.single_root(&self.roots).map(std::path::Path::to_owned));
+        self.take_look();
         self.pager.page = self.navigation.page();
         self.refresh(cx.theme);
         self.sync_scanning_dots(cx.now);
@@ -177,7 +178,7 @@ impl Books {
                 cx.refresh(self.screen, RefreshMode::Clean);
             }
         }
-        if settings.library_sort != self.sort {
+        if settings.library_sort != self.sort && !per_tab {
             log::info!("library sort: {:?}", settings.library_sort);
             self.sort = settings.library_sort;
             self.choices_unsaved = false;

@@ -13,9 +13,10 @@ use crate::ui::gesture::Gesture;
 use crate::ui::theme::Theme;
 use crate::ui::widget::DrawCx;
 use crate::ui::widgets::{IconButton, Keyboard, ListEvent, Row, TextField};
-use crate::zen::collections::{Collection, FAVORITES, Shelves};
+use crate::zen::collections::{Collection, FIXED, Shelves};
 use crate::zen::{
-    Config, Custom, Do, Launch, MAX_TABS, Placed, Preset, SIZES, Stat, Tab, Target, Widget, formats, menu,
+    Active, Config, Custom, DETAILS, Do, ICONS, Launch, MAX_TABS, Paging, Placed, Preset, SIZES, Slot, Source, Stat, SwipeUp,
+    Tab, Target, Theme as ReaderTheme, Widget, formats, menu,
 };
 use std::rc::Rc;
 
@@ -33,7 +34,14 @@ enum Place {
     Home,
     Presets,
     Quotes,
+    Goals,
+    Strip,
+    /// A book source for the strip, or the featured book.
+    PickSource(bool),
+    Status,
     Library,
+    Layout,
+    Details,
     Formats,
     Shelves,
     Badges,
@@ -44,6 +52,8 @@ enum Place {
     Buttons(Set),
     Add(Set),
     Shortcuts,
+    Icons(u8),
+    PickAction,
     /// Choosing what a new shortcut opens.
     PickPlugin,
     PickFolder,
@@ -57,7 +67,12 @@ enum Place {
 }
 impl Place {
     /// Those Search looks through.
-    const SEARCHED: [Place; 16] = [
+    const SEARCHED: [Place; 21] = [
+        Place::Goals,
+        Place::Status,
+        Place::Layout,
+        Place::Details,
+        Place::Lockdown,
         Place::Root,
         Place::Home,
         Place::Presets,
@@ -81,6 +96,12 @@ impl Place {
             Place::Home => "Home",
             Place::Presets => "Home presets",
             Place::Quotes => "Quotes",
+            Place::Goals => "Longer goals",
+            Place::Strip => "Book strip",
+            Place::PickSource(_) => "Books from",
+            Place::Status => "Status line",
+            Place::Layout => "Layout",
+            Place::Details => "Book details",
             Place::Library => "Library",
             Place::Formats => "Formats to show",
             Place::Shelves => "Collections",
@@ -94,6 +115,8 @@ impl Place {
             Place::Buttons(Set::Folder(_)) => "Launcher folder",
             Place::Add(_) => "Add a button",
             Place::Shortcuts => "Your shortcuts",
+            Place::Icons(_) => "Choose an icon",
+            Place::PickAction => "Which action?",
             Place::PickPlugin => "Which plugin?",
             Place::PickFolder => "Which folder?",
             Place::PickGenre => "Which genre?",
@@ -115,6 +138,9 @@ enum Name {
     Folder,
     Collection,
     Shortcut(u8),
+    Break,
+    Theme,
+    StatusText,
 }
 #[derive(Clone)]
 enum Act {
@@ -125,6 +151,8 @@ enum Act {
     /// Adds a button, then goes back to the list it is in.
     Add(Set, Do),
     Shortcut(Custom),
+    Source(bool, Source),
+    Theme(bool, ReaderTheme),
     Ask(Name),
     DropCollection(String),
     Open(Do),
@@ -158,6 +186,20 @@ fn go(name: &str, sub: &str, icon: Icon, place: Place) -> Entry {
 }
 fn page(name: &str, sub: &str, page: PageId) -> Entry {
     entry(noted(name, sub).icon(page.icon()).chevron(), Act::Page(page))
+}
+/// A row that goes through a few choices, one a tap.
+fn choice<T: Copy + PartialEq + 'static>(name: &str, sub: &str, all: &'static [(T, &'static str)], now: T, set: impl Fn(&mut Config, T) + 'static) -> Entry {
+    let at = all.iter().position(|(v, _)| *v == now).unwrap_or(0);
+    let next = all[(at + 1) % all.len()].0;
+    entry(noted(name, sub).value(all[at].1), Act::Edit(edit(move |c| set(c, next))))
+}
+/// A small number with arrows; 0 reads as `zero`.
+fn small(name: &str, sub: &str, value: u32, zero: &str, step: u32, most: u32, at: fn(&mut Config, u32)) -> Entry {
+    let shown = if value == 0 { zero.to_owned() } else { value.to_string() };
+    number(name, sub, shown, move |c, by| {
+        let next = i64::from(value) + i64::from(by) * i64::from(step);
+        at(c, next.clamp(0, i64::from(most)) as u32);
+    })
 }
 /// A number with arrows that raise and lower it.
 fn number(name: &str, sub: &str, value: String, step: impl Fn(&mut Config, i32) + Clone + 'static) -> Entry {
@@ -287,6 +329,11 @@ impl Settings {
                 let mut rows = vec![
                     go("Presets", "Save this Home and switch between several", Icon::Layout, Place::Presets),
                     go("Quotes", "Where they come from and their size", Icon::Highlighter, Place::Quotes),
+                    go("Featured book", &c.featured.label(), Icon::BookOpen, Place::PickSource(false)),
+                    toggle("Its description", "Under the featured book's title", c.featured_text, |c| c.featured_text = !c.featured_text),
+                    go("Book strip", "Where its books come from; several make tabs", Icon::Library, Place::Strip),
+                    go("Longer goals", "For a week, a month and a year", Icon::Stats, Place::Goals),
+                    go("Status line", "Along the top of Home", Icon::Info, Place::Status),
                     toggle("24-hour clock", "On Home and in the menu", c.clock_24h, |c| c.clock_24h = !c.clock_24h),
                     page("More Home settings", "", PageId::Home),
                 ];
@@ -337,6 +384,67 @@ impl Settings {
                 }
                 rows
             }
+            Place::Goals => {
+                let g = c.goals;
+                vec![
+                    small("Pages a week", "", g.week_pages, "off", 25, 9999, |c, v| c.goals.week_pages = v),
+                    small("Minutes a week", "", g.week_mins, "off", 30, 9999, |c, v| c.goals.week_mins = v),
+                    small("Pages a month", "", g.month_pages, "off", 100, 99_999, |c, v| c.goals.month_pages = v),
+                    small("Minutes a month", "", g.month_mins, "off", 60, 40_000, |c, v| c.goals.month_mins = v),
+                    small("Books a month", "", g.month_books, "off", 1, 99, |c, v| c.goals.month_books = v),
+                    small("Pages a year", "", g.year_pages, "off", 500, 999_999, |c, v| c.goals.year_pages = v),
+                    small("Minutes a year", "", g.year_mins, "off", 600, 500_000, |c, v| c.goals.year_mins = v),
+                    small("Books a year", "", g.year_books, "off", 1, 999, |c, v| c.goals.year_books = v),
+                ]
+            }
+            Place::Strip => {
+                let mut rows = vec![go("Add books from…", "Up to seven", Icon::ZoomIn, Place::PickSource(true))];
+                let n = c.strip.len();
+                for (i, source) in c.strip.iter().enumerate() {
+                    let drop = edit(move |c| {
+                        c.strip.remove(i);
+                    });
+                    rows.push(listed(Row::new(source.label()), Act::None, i, n, |c, i, by| swap(&mut c.strip, i, by), drop));
+                }
+                rows
+            }
+            Place::PickSource(strip) => {
+                let mut all = vec![Source::Recent];
+                all.extend(["unread", "reading", "finished", "did-not-finish"].map(|k| Source::Status(k.into())));
+                all.extend(Shelves::load(&self.store).0.into_iter().map(|c| Source::Collection(c.name)));
+                let roots = self.store.library_folders();
+                let index = self.index();
+                let tree = crate::library::collections::Collections::from_index(index, &roots);
+                let genres = crate::library::groups::Groups::build(index, &tree).genres;
+                all.extend(genres.into_iter().map(|g| Source::Genre(g.key)));
+                let mut folders: Vec<_> = tree.folders.keys().cloned().collect();
+                folders.sort();
+                all.extend(folders.into_iter().map(Source::Folder));
+                let kind = |s: &Source| match s {
+                    Source::Recent | Source::Status(_) => "",
+                    Source::Collection(_) => "Collection",
+                    Source::Genre(_) => "Genre",
+                    Source::Folder(_) => "Folder",
+                };
+                let row = |s: Source| entry(noted(&s.label(), kind(&s)), Act::Source(strip, s));
+                all.into_iter().filter(|s| !strip || !c.strip.contains(s)).map(row).collect()
+            }
+            Place::Status => {
+                let slot = |i: usize, name: &str| {
+                    let now = c.look.slots[i];
+                    let at = now.and_then(|s| Slot::ALL.iter().position(|x| *x == s)).map_or(0, |p| p + 1);
+                    let next = Slot::ALL.get(at).copied();
+                    let set = Act::Edit(edit(move |c| c.look.slots[i] = next));
+                    entry(Row::new(name).value(now.map_or("Nothing", Slot::label)), set)
+                };
+                vec![
+                    toggle("Show the status line", "", c.look.status, |c| c.look.status = !c.look.status),
+                    slot(0, "Left"),
+                    slot(1, "Middle"),
+                    slot(2, "Right"),
+                    entry(noted("Your own text", &c.look.status_text).chevron(), Act::Ask(Name::StatusText)),
+                ]
+            }
             Place::Quotes => vec![
                 toggle("Built-in quotes", "", c.quote_bundled, |c| c.quote_bundled = !c.quote_bundled),
                 toggle("Your own quotes", "From ZenOS's quotes.lua", c.quote_own, |c| c.quote_own = !c.quote_own),
@@ -346,8 +454,24 @@ impl Settings {
             Place::Library => vec![
                 go("Formats to show", &hidden_note(&c), Icon::List, Place::Formats),
                 go("Collections", "Make and delete them", Icon::Library, Place::Shelves),
+                go("Layout", "Grid, list, covers and page counter", Icon::Layout, Place::Layout),
+                go("Book details", "What a book's Details show", Icon::Info, Place::Details),
+                {
+                    let all = [None, Some("unread"), Some("reading"), Some("finished"), Some("did-not-finish")];
+                    let at = all.iter().position(|k| *k == c.filter.as_deref()).unwrap_or(0);
+                    let next = all[(at + 1) % all.len()];
+                    let now = c.filter.clone().map_or_else(|| "All".into(), |k| Source::Status(k).label());
+                    let set = Act::Edit(edit(move |c| c.filter = next.map(str::to_owned)));
+                    entry(Row::new("Show only").sub("In folders and All books").value(now), set)
+                },
+                toggle("Books of inner folders", "A folder lists everything inside it", c.flatten, |c| c.flatten = !c.flatten),
+                toggle("Double tap to open", "Helps with accidental touches", c.double_tap, |c| c.double_tap = !c.double_tap),
+                toggle("One tap opens the menu", "With Double tap to open", c.tap_menu, |c| c.tap_menu = !c.tap_menu),
+                toggle("New books are To read", "Unread books join that collection", c.new_to_read, |c| {
+                    c.new_to_read = !c.new_to_read;
+                }),
                 go("Badges", "Marks on covers", Icon::Bookmark, Place::Badges),
-                toggle("A view for each tab", "Tiles, spines or list, remembered separately", c.view_per_tab, |c| {
+                toggle("A view for each place", "Every folder and tab keeps its own look and sort", c.view_per_tab, |c| {
                     c.view_per_tab = !c.view_per_tab;
                 }),
                 toggle("Series as folders", "Books of one series share a tile in a folder", c.series_folders, |c| {
@@ -377,22 +501,58 @@ impl Settings {
             Place::Shelves => {
                 let mut rows = vec![entry(Row::new("New collection").icon(Icon::FolderPlus).chevron(), Act::Ask(Name::Collection))];
                 for c in Shelves::load(&self.store).0 {
-                    let fixed = c.name == FAVORITES;
+                    let fixed = FIXED.contains(&c.name.as_str());
                     let sub = format!("{} books{}", c.books.len(), if fixed { "" } else { " · tap to delete" });
                     let act = if fixed { Act::None } else { Act::DropCollection(c.name.clone()) };
                     rows.push(entry(Row::new(c.name).sub(sub).icon(Icon::Library), act));
                 }
                 rows
             }
+            Place::Layout => {
+                let l = &c.look;
+                vec![
+                    small("Covers across", "Upright", l.grid.0.into(), "automatic", 1, 8, |c, v| c.look.grid.0 = v as u8),
+                    small("Covers down", "Upright", l.grid.1.into(), "automatic", 1, 6, |c, v| c.look.grid.1 = v as u8),
+                    small("Covers across, sideways", "", l.grid_wide.0.into(), "automatic", 1, 10, |c, v| c.look.grid_wide.0 = v as u8),
+                    small("Covers down, sideways", "", l.grid_wide.1.into(), "automatic", 1, 4, |c, v| c.look.grid_wide.1 = v as u8),
+                    small("Rows in the list", "", l.list_rows.into(), "automatic", 1, 14, |c, v| c.look.list_rows = v as u8),
+                    choice("Page counter", "", &[(Paging::Number, "Number"), (Paging::Dots, "Dots"), (Paging::Bar, "Bar")], l.paging, |c, v| c.look.paging = v),
+                    toggle("Round corners", "On covers", l.round_covers, |c| c.look.round_covers = !c.look.round_covers),
+                    toggle("Pale finished books", "", l.dim_finished, |c| c.look.dim_finished = !c.look.dim_finished),
+                    entry(
+                        Row::new("Folder pictures").sub("Put cover.jpg in the folder, or its-name.jpg in zenverso/data/folder-covers"),
+                        Act::None,
+                    ),
+                ]
+            }
+            Place::Details => DETAILS
+                .into_iter()
+                .map(|(key, name)| {
+                    let on = !c.hidden_details.iter().any(|d| d == key);
+                    toggle(name, "", on, move |c| {
+                        if on { c.hidden_details.push(key.into()) } else { c.hidden_details.retain(|d| d != key) }
+                    })
+                })
+                .collect(),
             Place::Badges => vec![
                 toggle("Favorites", "A mark on books in Favorites", c.badge_favorite, |c| c.badge_favorite = !c.badge_favorite),
                 toggle("New books", "A mark on books never opened", c.badge_new, |c| c.badge_new = !c.badge_new),
+                toggle("Changed files are new", "Until opened again", c.updated_new, |c| c.updated_new = !c.updated_new),
+                toggle("Page count", "On books opened before", c.look.badge_pages, |c| c.look.badge_pages = !c.look.badge_pages),
                 page("Series numbers and formats", "", PageId::Library),
             ],
             Place::Reader => vec![
                 page("Text", "Font, size and spacing", PageId::Text),
                 page("Page layout", "Margins, header and footer", PageId::PageLayout),
                 go("Reader themes", "Page and text tones by day and at night", Icon::Moon, Place::Themes),
+                choice(
+                    "Swipe up opens",
+                    "From the bottom edge",
+                    &[(SwipeUp::Menu, "The menu"), (SwipeUp::Pages, "Pages"), (SwipeUp::Nothing, "Nothing")],
+                    c.swipe_up,
+                    |c, v| c.swipe_up = v,
+                ),
+                toggle("Comics flash at every page", "Cleaner pictures", c.comic_flash, |c| c.comic_flash = !c.comic_flash),
                 page("Page turns", "", PageId::Pages),
                 page("Tap zones", "", PageId::TapZones),
                 page("Highlights", "", PageId::Highlights),
@@ -409,20 +569,53 @@ impl Settings {
                         *v = (i32::from(*v) + by * 5).clamp(0, 100) as u8;
                     })
                 };
-                vec![
+                let mut rows = Vec::new();
+                let own = |t: ReaderTheme, i: Option<usize>, rows: &mut Vec<Entry>| {
+                    for night in [false, true] {
+                        let on = if night { c.themes.1 } else { c.themes.0 } == t.tone;
+                        let sub = if night { "Use at night" } else { "Use by day" };
+                        let row = Row::new(&*t.name).sub(sub);
+                        let mut e = entry(if on { row.check() } else { row }, Act::Theme(night, t.clone()));
+                        if let Some(i) = i.filter(|_| !night) {
+                            e.row = Row::new(&*t.name).sub("Use by day, tap the circle to delete").rank(Some(i + 1));
+                            e.lead = Some(edit(move |c| {
+                                c.saved_themes.remove(i);
+                            }));
+                        }
+                        rows.push(e);
+                    }
+                };
+                let built = [("Paper", 88, 10), ("Soft gray", 75, 5), ("Charcoal", 18, 82)];
+                for (name, paper, ink) in built {
+                    let tone = crate::zen::Tone { paper, ink };
+                    own(ReaderTheme { name: name.into(), tone, font: None }, None, &mut rows);
+                }
+                for (i, t) in c.saved_themes.iter().enumerate() {
+                    own(t.clone(), Some(i), &mut rows);
+                }
+                rows.push(entry(
+                    Row::new("Save the day's tones as a theme").sub("With the book font in use now").icon(Icon::Pin).chevron(),
+                    Act::Ask(Name::Theme),
+                ));
+                let tones = vec![
                     tone("Page by day", |c| &mut c.themes.0.paper, c.themes.0.paper),
                     tone("Text by day", |c| &mut c.themes.0.ink, c.themes.0.ink),
                     tone("Page at night", |c| &mut c.themes.1.paper, c.themes.1.paper),
                     tone("Text at night", |c| &mut c.themes.1.ink, c.themes.1.ink),
                     entry(Row::new("Back to plain black and white").icon(Icon::Refresh), Act::Edit(edit(|c| c.themes = crate::zen::plain_themes()))),
                     page("Night mode", "", PageId::DarkMode),
-                ]
+                ];
+                tones.into_iter().chain(rows).collect()
             }
             Place::Interface => vec![
                 go("Tab bar", "Which tabs, and their order", Icon::Layout, Place::Tabs),
                 go("Controls", "The round buttons in the menu", Icon::ZenControls, Place::Buttons(Set::Controls)),
                 go("Launcher", "Buttons and folders", Icon::Launcher, Place::Buttons(Set::Launcher)),
                 go("Your shortcuts", "To a plugin, folder, genre or collection", Icon::Pin, Place::Shortcuts),
+                small("Wallpaper strength", "zenverso/data/wallpaper.jpg or .png", c.look.wallpaper.into(), "off", 10, 100, |c, v| c.look.wallpaper = v as u8),
+                toggle("Lines behind the menu", "", c.look.hatch, |c| c.look.hatch = !c.look.hatch),
+                toggle("Mirror the menu's tabs", "For the left hand", c.look.mirrored, |c| c.look.mirrored = !c.look.mirrored),
+                toggle("Menu opens on the Launcher", "", c.look.launcher_first, |c| c.look.launcher_first = !c.look.launcher_first),
                 page("Interface font", "", PageId::InterfaceFont),
                 page("Language", "", PageId::Language),
                 page("Keyboard layouts", "", PageId::KeyboardLayouts),
@@ -438,8 +631,24 @@ impl Settings {
             Place::Tabs => {
                 let n = c.tabs.len();
                 let mut rows = vec![toggle("Tab names", "Under the icons", c.tab_labels, |c| c.tab_labels = !c.tab_labels)];
+                let starts: Vec<Tab> = c.tabs.iter().copied().filter(|t| !matches!(t, Tab::Previous | Tab::Next)).collect();
+                let at = starts.iter().position(|t| *t == c.start).unwrap_or(0);
+                let next = starts[(at + 1) % starts.len()];
+                rows.extend([
+                    toggle("Tab icons", "", c.look.bar_icons, |c| c.look.bar_icons = !c.look.bar_icons),
+                    choice("Icon size", "", &[(1, "Small"), (2, "Medium"), (3, "Large")], c.look.bar_icon_size, |c, v| c.look.bar_icon_size = v),
+                    choice(
+                        "The open tab is",
+                        "",
+                        &[(Active::Underline, "Underlined"), (Active::Filled, "Filled"), (Active::Outlined, "Outlined")],
+                        c.look.active,
+                        |c, v| c.look.active = v,
+                    ),
+                    toggle("Line over the bar", "", c.look.bar_border, |c| c.look.bar_border = !c.look.bar_border),
+                    entry(Row::new("Start on").value(c.tab_label(starts[at])), Act::Edit(edit(move |c| c.start = next))),
+                ]);
                 for (i, tab) in c.tabs.iter().copied().enumerate() {
-                    let row = Row::new(c.tab_label(tab)).icon(tab.icon());
+                    let row = Row::new(c.tab_label(tab)).icon(c.tab_icon(tab));
                     let drop = edit(move |c| c.tabs.retain(|t| *t != tab));
                     let mut e = listed(row, Act::None, i, n, |c, i, by| swap(&mut c.tabs, i, by), drop.clone());
                     if tab == Tab::Home {
@@ -477,6 +686,7 @@ impl Settings {
             Place::Shortcuts => {
                 let mut rows = vec![
                     go("New: open a plugin", "", Icon::Plug, Place::PickPlugin),
+                    go("New: do a KOReader action", "", Icon::ZenTools, Place::PickAction),
                     go("New: open a folder", "", Icon::Folder, Place::PickFolder),
                     go("New: open a genre", "", Icon::Tags, Place::PickGenre),
                     go("New: open a collection", "", Icon::Library, Place::PickCollection),
@@ -486,8 +696,28 @@ impl Settings {
                     let row = Row::new(&*custom.title).sub("Tap to rename, tap the circle to delete").rank(Some(usize::from(i) + 1));
                     let drop = edit(move |c| c.remove_custom(i));
                     rows.push(Entry { lead: Some(drop), ..entry(row, Act::Ask(Name::Shortcut(i))) });
+                    let icon = ICONS.get(usize::from(custom.icon)).copied().unwrap_or(Icon::Pin);
+                    let row = Row::new(format!("Icon of {}", custom.title)).icon(icon).chevron();
+                    rows.push(entry(row, Act::Go(Place::Icons(i))));
                 }
                 rows
+            }
+            Place::Icons(i) => {
+                let row = |(n, icon): (usize, Icon)| {
+                    let set = edit(move |c: &mut Config| {
+                        if let Some(custom) = c.customs.get_mut(usize::from(i)) {
+                            custom.icon = n as u8;
+                        }
+                    });
+                    let on = c.customs.get(usize::from(i)).is_some_and(|c| usize::from(c.icon) == n);
+                    let row = Row::new(format!("Icon {}", n + 1)).icon(icon);
+                    entry(if on { row.check() } else { row }, Act::Edit(set))
+                };
+                ICONS.into_iter().enumerate().map(row).collect()
+            }
+            Place::PickAction => {
+                let all = menu::actions(&self.store);
+                picks(all.into_iter().map(|(id, title)| (title, Target::Action(id))).collect(), Icon::ZenTools)
             }
             Place::PickPlugin => {
                 let menu = menu::load(&self.store);
@@ -522,6 +752,8 @@ impl Settings {
                 picks(all.into_iter().map(|c| (c.name.clone(), Target::Collection(c.name))).collect(), Icon::Library)
             }
             Place::General => vec![
+                entry(Row::new("Battery").sub("Level, drain and time left").icon(Icon::ZenSun).chevron(), Act::Open(Do::Battery)),
+                small("Screenshot after", "Seconds", c.countdown.into(), "1", 1, 10, |c, v| c.countdown = v.max(1) as u8),
                 entry(Row::new("Wi-Fi networks").sub("Choose, join or forget one").icon(Icon::ZenWifi).chevron(), Act::Networks),
                 page("Wi-Fi and transfer", "", PageId::Wifi),
                 go("Light and night mode by the clock", schedule_note(&c), Icon::ZenSun, Place::Schedule),
@@ -537,6 +769,7 @@ impl Settings {
                     toggle("Night mode in the evening", "", s.night, |c| c.schedule.night = !c.schedule.night),
                     toggle("Brightness by the clock", "", s.brightness, |c| c.schedule.brightness = !c.schedule.brightness),
                     toggle("Warmth by the clock", "", s.warmth, |c| c.schedule.warmth = !c.schedule.warmth),
+                    toggle("Follow night mode instead", "Evening light while night mode is on", s.with_dark, |c| c.schedule.with_dark = !c.schedule.with_dark),
                     number("Evening starts", "15 minutes a step", time(s.from), |c, by| later(&mut c.schedule.from, by)),
                     number("Evening ends", "15 minutes a step", time(s.until), |c, by| later(&mut c.schedule.until, by)),
                     level("Brightness by day", s.day.0, |c| &mut c.schedule.day.0),
@@ -551,11 +784,16 @@ impl Settings {
                     entry(Row::new("Turn Lockdown on now").sub("Hold its button in Controls to unlock").icon(Icon::SquareCheck), Act::Open(Do::Lockdown)),
                     toggle("Lock settings", "Only Controls stays in the menu", l.settings, |c| c.lockdown.settings = !c.lockdown.settings),
                     toggle("Lock book menus", "Holding a book does nothing", l.context, |c| c.lockdown.context = !c.lockdown.context),
+                    toggle("Buttons need a hold", "Taps on the round buttons do nothing", l.hold, |c| c.lockdown.hold = !c.lockdown.hold),
+                    toggle("Lock the swipe up", "In a book", l.swipe, |c| c.lockdown.swipe = !c.lockdown.swipe),
+                    toggle("Single words only", "No passages can be selected", l.passages, |c| c.lockdown.passages = !c.lockdown.passages),
+                    toggle("Larger books", "Fewer, bigger covers and rows", l.magnify, |c| c.lockdown.magnify = !c.lockdown.magnify),
                     toggle("Lock lookups", "Holding a word does nothing", l.lookup, |c| c.lockdown.lookup = !c.lockdown.lookup),
                 ]
             }
             Place::Extras => vec![
-                toggle("Incognito", "Books read stay out of History and statistics", c.incognito, |c| c.incognito = !c.incognito),
+                toggle("Incognito", "Books read stay out of History and statistics", c.incognito, Config::toggle_incognito),
+                small("Incognito ends after", "Minutes", c.incognito_mins.into(), "never", 15, 720, |c, v| c.incognito_mins = v as u16),
                 go("Lockdown", "Hand the Kindle to someone else", Icon::SquareCheck, Place::Lockdown),
                 entry(Row::new("Import, backup and restore").icon(Icon::FolderInput).chevron(), Act::Setup),
                 page("Calibre", "", PageId::Calibre),
@@ -596,11 +834,13 @@ impl Settings {
         let mut rows = vec![go("Add a button", "", Icon::ZoomIn, Place::Add(set))];
         if set == Set::Launcher {
             rows.push(entry(Row::new("Add a folder").icon(Icon::FolderPlus).chevron(), Act::Ask(Name::Folder)));
+            rows.push(entry(Row::new("Add a new row").sub("With a title over it, or a space for none").icon(Icon::List).chevron(), Act::Ask(Name::Break)));
             rows.push(toggle("Books read last", "Under the buttons", c.launcher_books, |c| c.launcher_books = !c.launcher_books));
             let n = c.launcher.len();
             for (i, launch) in c.launcher.iter().enumerate() {
                 let (row, act) = match launch {
-                    Launch::Button(d) => (Row::new(d.label(&c, l10n)).icon(d.icon()), Act::None),
+                    Launch::Button(d) => (Row::new(d.label(&c, l10n)).icon(c.icon(*d)), Act::None),
+                    Launch::Break(title) => (Row::new(format!("— {title}")).sub("Starts a new row"), Act::None),
                     Launch::Folder { title, items } => (
                         Row::new(&**title).sub(format!("{} buttons, tap to open", items.len())).icon(Icon::Folder),
                         Act::Go(Place::Buttons(Set::Folder(i))),
@@ -612,6 +852,10 @@ impl Settings {
                 rows.push(listed(row, act, i, n, |c, i, by| swap(&mut c.launcher, i, by), drop));
             }
             return rows;
+        }
+        if set == Set::Controls {
+            rows.push(toggle("Names under the buttons", "", c.look.button_labels, |c| c.look.button_labels = !c.look.button_labels));
+            rows.push(toggle("Light slider", "", c.look.light_slider, |c| c.look.light_slider = !c.look.light_slider));
         }
         let all = match set {
             Set::Folder(i) => match c.launcher.get(i) {
@@ -707,6 +951,19 @@ impl Settings {
                 self.show(t, true);
                 cx.toast("Made. Add it in Tab bar, Controls or Launcher.", Some(Icon::Check));
             }
+            Act::Source(strip, source) => {
+                self.path.pop();
+                self.update(t, |c| if strip { c.strip.push(source) } else { c.featured = source });
+                self.show(t, true);
+            }
+            Act::Theme(night, theme) => {
+                if let Some(font) = theme.font.clone()
+                    && let Err(e) = store.update_settings(|s| s.typography.font = font)
+                {
+                    log::warn!("saving the theme's font: {e:#}");
+                }
+                self.update(t, |c| if night { c.themes.1 = theme.tone } else { c.themes.0 = theme.tone });
+            }
             Act::Ask(name) => {
                 self.field = TextField::new("Name");
                 self.field.focused = true;
@@ -714,6 +971,9 @@ impl Settings {
                     && let Some(c) = self.config.customs.get(usize::from(i))
                 {
                     self.field.edit(&TextInput::Insert(c.title.clone()));
+                }
+                if name == Name::StatusText {
+                    self.field.edit(&TextInput::Insert(self.config.look.status_text.clone()));
                 }
                 self.keyboard.set_submit("Save");
                 self.asking = Some(name);
@@ -746,7 +1006,11 @@ impl Settings {
                 }
             }
             name => {
+                let font = self.store.settings().typography.font;
                 self.config = Config::update(&self.store, |c| match name {
+                    Name::Break => c.launcher.push(Launch::Break(text)),
+                    Name::StatusText => c.look.status_text = text,
+                    Name::Theme => c.saved_themes.push(ReaderTheme { name: text, tone: c.themes.0, font: Some(font) }),
                     Name::Preset => {
                         let home = c.home.clone();
                         c.presets.retain(|p| p.name != text);
@@ -771,7 +1035,7 @@ fn picks(found: Vec<(String, Target)>, icon: Icon) -> Vec<Entry> {
     }
     found
         .into_iter()
-        .map(|(title, target)| entry(Row::new(&*title).icon(icon), Act::Shortcut(Custom { title: title.clone(), target })))
+        .map(|(title, target)| entry(Row::new(&*title).icon(icon), Act::Shortcut(Custom { title: title.clone(), target, icon: 0 })))
         .collect()
 }
 fn level(name: &str, value: u8, at: fn(&mut Config) -> &mut u8) -> Entry {
@@ -850,7 +1114,7 @@ impl Screen for Settings {
         }
         let text = self.field.value().trim().to_owned();
         match self.asking {
-            Some(name) if !text.is_empty() => self.named(name, text, cx),
+            Some(name) if !text.is_empty() || matches!(name, Name::Break | Name::StatusText) => self.named(name, text, cx),
             Some(_) => {}
             None => {
                 self.show(cx.theme, false);

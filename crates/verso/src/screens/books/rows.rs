@@ -53,7 +53,8 @@ pub(super) fn library_grid(
         LibraryView::List => {
             // One column of 120+ mm rows would waste a landscape screen.
             let cols = if screen.w > screen.h { 2 } else { 1 };
-            let row_h = t.mm(if one_line { ONE_LINE_MM } else { TWO_LINE_MM });
+            let own = t.mm(if one_line { ONE_LINE_MM } else { TWO_LINE_MM });
+            let row_h = crate::zen::list_rows().map_or(own, |n| (area.h / n).max(own));
             let rows = (area.h / row_h).max(1);
             let mut grid = Grid::new(count, cols, rows as usize);
             grid.place(Rect { h: rows * row_h, ..area }, t.mm(COLUMN_GAP_MM), 0);

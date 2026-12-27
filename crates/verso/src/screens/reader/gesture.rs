@@ -668,12 +668,13 @@ impl Reader {
                 }
             }
             Overlay::Pages(view) => {
-                let event = view.on_gesture(&g);
+                let event = view.on_gesture(&g, cx.theme);
                 if !matches!(g, Gesture::Move(_)) {
                     cx.redraw();
                 }
                 match event {
                     Some(pages::PagesEvent::Close) => self.menu(cx),
+                    Some(pages::PagesEvent::Marked(on)) => self.show_marked_pages(on, cx),
                     Some(pages::PagesEvent::Go(page)) => {
                         self.overlay = Overlay::None;
                         self.jump_away_to_page(page, cx);
@@ -748,6 +749,17 @@ impl Reader {
                     Gesture::Swipe { dir: Direction::Up, from, .. }
                         if self.screen.contains(from) && from.y >= self.screen.bottom() - self.screen.h / 10 =>
                     {
+                        match crate::zen::swipe_up() {
+                            crate::zen::SwipeUp::Nothing => return Action::None,
+                            crate::zen::SwipeUp::Pages => {
+                                if self.pending_turn {
+                                    self.commit_turn(cx);
+                                }
+                                self.open_pages(cx);
+                                return Action::None;
+                            }
+                            crate::zen::SwipeUp::Menu => {}
+                        }
                         if self.pending_turn {
                             self.commit_turn(cx);
                         }

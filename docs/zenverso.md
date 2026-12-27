@@ -26,7 +26,8 @@ Paths below start at `crates/verso/src/` unless they begin with `dist/`, `script
 
 | File | What it does |
 | --- | --- |
-| `mod.rs` | `Config` = `zen.json`, and its types: `Tab`, `Widget`, `Do` (what a button does), `Launch` (Launcher item or folder), `Custom`/`Target` (shortcuts), `Preset`, `Schedule`, `Lockdown`, `Tone` (reader theme). `LIVE` is a copy that code without a `Store` reads: `is_hidden(path)`, `incognito()`, `lockdown()`, `tone(dark)` |
+| `mod.rs` | `Config` = `zen.json`, and its types: `Tab`, `Widget`, `Do` (what a button does), `Launch` (Launcher item or folder), `Custom`/`Target` (shortcuts), `Preset`, `Schedule`, `Lockdown`, `Source` (where a Home strip's books come from), `Goals`, `Theme` and
+`Tone` (reader themes). `LIVE` is a copy that code without a `Store` reads: `is_hidden(path)`, `incognito()`, `lockdown()`, `tone(dark)` |
 | `host.rs` | Starts KOReader for a `Request` (a plugin, a menu entry, a book, or only its menu layout), moves pixels, touches and the book's place |
 | `menu.rs` | `menu.tsv`: which tab KOReader puts each plugin in. `learn` asks KOReader for it in the background when plugins or `filemanager_menu_order.lua` changed |
 | `plugins.rs` | Installed plugins, the GitHub catalogue, install, update, remove |
@@ -34,6 +35,8 @@ Paths below start at `crates/verso/src/` unless they begin with `dist/`, `script
 | `backup.rs` | Backups, and swapping a restored or imported setup in at the next start |
 | `collections.rs` | Collections: `Shelves` = `zen-collections.json`; reads KOReader's `collection.lua` |
 | `details.rs` | Corrected book details = `zen-details.json`, laid over what `library::read_metadata` reads; Open Library and Google Books lookup |
+| `look.rs` | `Look`: grids, tab bar, status line, page counter, wallpaper; loading pictures |
+| `battery.rs` | `battery.jsonl` and the drain worked out from it |
 | `formats.rs` | Which formats count as one kind for *Formats to show* |
 | `network.rs` | Wi-Fi networks through `dist/kindle/host/network.lua` |
 | `sources.rs` | Get books: Project Gutenberg and the Internet Archive |
@@ -41,7 +44,7 @@ Paths below start at `crates/verso/src/` unless they begin with `dist/`, `script
 ### Screens: `screens/zen/`
 
 `settings.rs` (the settings window: every place is a `Place`, `rows()` builds its list),
-`networks.rs`, `details.rs`, `launcher.rs`, `online.rs`, `highlights.rs`, `plugins.rs`,
+`networks.rs`, `details.rs`, `battery.rs`, `launcher.rs`, `online.rs`, `highlights.rs`, `plugins.rs`,
 `setup.rs` (import and backups), `panel.rs` (KOReader inside the app). `mod.rs` has the shared
 `Page` (title, list, pager) and `Job` (one task on its own thread, taken in `on_background`).
 
@@ -76,7 +79,8 @@ the framebuffer (a shared file), the input (a Unix datagram socket) and the devi
 | | `Q` | save and leave |
 
 - What to open comes in `ZEN_PLUGIN`, `ZEN_MENU` (an entry's id), `ZEN_BOOK` and `ZEN_PLACE`.
-  `ZEN_LAYOUT=1` only writes `menu.tsv` and leaves.
+  `ZEN_ACTION` runs one of KOReader's actions. `ZEN_LAYOUT=1` only writes `menu.tsv` and
+  `actions.tsv` (what buttons can do) and leaves.
 - `menu.tsv` has a line per entry: tab, menu inside it, id, title, plugin folder.
 - Plugins are told they are online only when a name resolves; `turnOnWifi` sends `W`.
 - ZenOS itself is turned off inside the host, or it would take the panel over.
@@ -91,6 +95,8 @@ the framebuffer (a shared file), the input (a Unix datagram socket) and the devi
 | `zenverso/data/zen.json` | Everything `Config` holds |
 | `zenverso/data/zen-collections.json`, `zen-details.json` | Collections, corrected details |
 | `zenverso/data/library.json`, `books/<id>.json` | Library index, a book's position and state |
+| `zenverso/data/wallpaper.jpg`, `folder-covers/<folder name>.jpg` | Wallpaper and folder pictures |
+| `zenverso/data/battery.jsonl` | Battery history |
 | `zenverso/data/icons/*.svg` | The reader's own icons, named as in `assets/icons` |
 | `zenverso/data/koreader/` | `KO_HOME`: plugin settings and logins, plugins installed here, `menu.tsv`, logs |
 | `zenverso-backups/` | Backups |
@@ -129,6 +135,8 @@ Releases are not signed: trust rests on HTTPS and this repository.
 ## Known limits
 
 - Widgets that other plugins draw into ZenOS's Home cannot run here: they are KOReader widgets.
-- ZenOS's pinned pages are Verso's bookmarks.
+- ZenOS's pinned pages are Verso's bookmarks; the page browser can show only those.
+- Not ported: accent colours (colour screens only), writing details into the EPUB, and replacing a
+  book's cover.
 - KFX, AZW3 and copy-protected books are not read.
 - Highlights made in KOReader and here are separate files; import copies KOReader's over.

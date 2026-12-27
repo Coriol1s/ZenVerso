@@ -548,7 +548,7 @@ impl Reader {
             // `Clean` full flash in light mode); the flash cadence counts
             // the step as any turn.
             let within_page = self.panels_on() && shown_page == Some(page.number);
-            let mode = self.refresh.turn(page.images && !within_page, chapter_start, cx.dark, cx.now);
+            let mode = if crate::zen::comic_flash() && self.kind() == BookKind::Comic { RefreshMode::Full } else { self.refresh.turn(page.images && !within_page, chapter_start, cx.dark, cx.now) };
             // Only a plain turn: flashes stay as they are.
             if mode == RefreshMode::Page
                 && self.settings.page_animation

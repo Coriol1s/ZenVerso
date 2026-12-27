@@ -203,13 +203,47 @@ local function writeLayout(ui)
     for _, tab in ipairs(ui.menu.tab_item_table or {}) do
         for _, item in ipairs(tab) do pcall(add, tab.id or "", "", item) end
     end
-    local path = env("KO_HOME") .. "/menu.tsv"
-    local file = io.open(path .. ".new", "w")
-    if file then
-        file:write(table.concat(lines, "\n"), "\n")
-        file:close()
-        os.rename(path .. ".new", path)
+    local function save(name, list)
+        local path = env("KO_HOME") .. "/" .. name
+        local file = io.open(path .. ".new", "w")
+        if file then
+            file:write(table.concat(list, "\n"), "\n")
+            file:close()
+            os.rename(path .. ".new", path)
+        end
     end
+    -- What a button can do: KOReader keeps its list of actions to itself.
+    local Dispatcher = require("dispatcher")
+    Dispatcher:init()
+    local actions = {}
+    for i = 1, 30 do
+        local name, value = debug.getupvalue(Dispatcher.registerAction, i)
+        if not name then break end
+        if name == "settingsList" then
+            for id, action in pairs(value) do
+                local usable = action.category == "none" and action.condition ~= false
+                    and not (action.reader or action.rolling or action.paging)
+                if usable and type(action.title) == "string" then
+                    actions[#actions + 1] = id .. "\t" .. action.title:gsub("[\t\n]", " ")
+                end
+            end
+        end
+    end
+    table.sort(actions)
+    save("actions.tsv", actions)
+    save("menu.tsv", lines)
+end
+
+-- One of KOReader's actions. One that shows nothing is over at once.
+local function runAction(id)
+    local UIManager = require("ui/uimanager")
+    local Dispatcher = require("dispatcher")
+    Dispatcher:init()
+    local ok, err = pcall(Dispatcher.execute, Dispatcher, { [id] = true })
+    if not ok then require("logger").warn("action", id, err) end
+    UIManager:scheduleIn(2, function()
+        if #UIManager._window_stack <= 1 then leave() end
+    end)
 end
 
 -- One entry of KOReader's own menu, opened as a tap on it would.
@@ -291,6 +325,7 @@ package.preload["zen_bridge"] = function()
                 if not ok then require("logger").warn("menu layout:", err) end
                 return leave()
             end
+            if env("ZEN_ACTION") and ui then runAction(env("ZEN_ACTION")) end
             if MENU and ui then
                 local ok, shown = pcall(menuEntry, ui)
                 if not (ok and shown) then

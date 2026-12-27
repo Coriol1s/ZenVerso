@@ -101,7 +101,17 @@ impl Books {
                 let own = if browse == Browse::Languages {
                     Groups::languages(&self.index, &members)
                 } else {
-                    Groups::shelves(&self.index, &members, &crate::zen::collections::Shelves::load(&self.store))
+                    let shelves = crate::zen::collections::Shelves::load(&self.store);
+                    let mut groups = Groups::shelves(&self.index, &members, &shelves);
+                    // Books not started count as to read, after the chosen ones.
+                    let unread = self.zen.as_ref().is_some_and(|z| z.new_to_read()).then(|| self.status_groups()).flatten();
+                    let to_read = groups.iter_mut().find(|g| g.key == crate::zen::collections::TO_READ);
+                    if let (Some(status), Some(group)) = (unread, to_read) {
+                        let new = status.status.iter().filter(|g| g.key == ReadingStatus::Unread.key());
+                        let more: Vec<usize> = new.flat_map(|g| g.books.iter().copied()).filter(|i| !group.books.contains(i)).collect();
+                        group.books.extend(more);
+                    }
+                    groups
                 };
                 let groups = Arc::new(Groups { own, ..Groups::default() });
                 self.previews.forget_groups(browse.place_key());
@@ -125,7 +135,7 @@ impl Books {
     }
     /// The Status groups, once every book's state is loaded. Asks the worker
     /// for them when many are missing; reads a few missing ones here.
-    fn status_groups(&mut self) -> Option<Arc<Groups>> {
+    pub(super) fn status_groups(&mut self) -> Option<Arc<Groups>> {
         if let Some(groups) = &self.status_groups {
             return Some(groups.clone());
         }
@@ -310,9 +320,7 @@ impl Books {
         self.navigation.set_page(self.pager.page);
         self.navigation.browse = browse;
         self.from_folder = false;
-        if let Some(view) = self.view_for(browse) {
-            self.view = view;
-        }
+        self.take_look();
         (self.navigation.group, self.navigation.series) = (None, None);
         if browse == Browse::Folders {
             self.navigation.folder = self.collections.single_root(&self.roots).map(std::path::Path::to_owned);

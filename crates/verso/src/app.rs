@@ -315,6 +315,7 @@ impl App {
     /// Tells every screen about a saved dark mode switch, and shows it once
     /// the top one has re-rendered.
     fn switch_dark(&mut self, dark: bool) {
+        crate::zen::check_schedule();
         self.with_event_cx(dark, |cx, stack| {
             for screen in stack {
                 screen.set_dark(dark, cx);
@@ -1394,7 +1395,14 @@ impl App {
         self.needs_redraw = true;
     }
 
+    /// Adds to the battery page's history.
+    fn note_battery(&self, battery: Option<Battery>, awake: bool) {
+        if let (Some(services), Some(battery)) = (&self.services, battery) {
+            crate::zen::battery::note(&services.store, battery, awake);
+        }
+    }
     pub fn on_sleep(&mut self) {
+        self.note_battery(self.battery, false);
         // Cancel captures before dropping raw touch state, including overlays.
         self.on_gesture(Gesture::Cancel(crate::geom::Point::default()));
         self.drop_drawer();
@@ -1514,6 +1522,7 @@ impl App {
     /// on screen shows it: a frame that changes nothing still copies the
     /// diff baseline.
     pub fn set_battery(&mut self, battery: Option<Battery>) {
+        self.note_battery(battery, !self.asleep);
         if self.battery != battery {
             let charging_changed = self.battery.map(|b| b.charging) != battery.map(|b| b.charging);
             self.battery = battery;
@@ -1578,6 +1587,7 @@ impl App {
     }
 
     pub fn on_wake(&mut self) {
+        self.note_battery(self.battery, true);
         self.asleep = false;
         let now = Instant::now();
         for s in &mut self.stack {

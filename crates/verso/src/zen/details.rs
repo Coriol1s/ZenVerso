@@ -97,14 +97,37 @@ fn get(url: &str, query: &[(&str, &str)]) -> Result<Vec<u8>> {
         .get_query(url, query, 4 * 1024 * 1024)
         .map_err(|e| anyhow::anyhow!("{e}"))
 }
-/// What both services have for `words`; fails only when neither answers.
-pub fn look_up(words: &str) -> Result<Vec<Edit>> {
+/// The reader's key for a service, from the file ZenOS keeps it in.
+fn key(store: &Store, name: &str) -> Option<String> {
+    let folder = super::host::home(store).join("settings/ZenOS").join(name);
+    let key = std::fs::read_to_string(folder).ok()?.trim().trim_start_matches("Bearer ").to_owned();
+    (!key.is_empty()).then_some(key)
+}
+fn ask_hardcover(token: &str, words: &str) -> Result<Vec<u8>> {
+    let query = "query($q: String!) { search(query: $q, query_type: \"Book\", page: 1, per_page: 10) { results } }";
+    let body = serde_json::json!({ "query": query, "variables": { "q": words } }).to_string();
+    let token = format!("Bearer {token}");
+    let client = Client::new(Duration::from_secs(15), Duration::from_secs(30), true);
+    let url = "https://api.hardcover.app/v1/graphql";
+    let answer = client.post_json(url, &[("Authorization", &token)], body.as_bytes(), 4 * 1024 * 1024);
+    Ok(answer.map_err(|e| anyhow::anyhow!("{e}"))?.body)
+}
+/// What the services have for `words`; fails only when none answers.
+/// Hardcover is asked only with the reader's own token.
+pub fn look_up(store: &Store, words: &str) -> Result<Vec<Edit>> {
     let fields = "title,author_name,series_name,series_position,subject";
-    let google = get("https://www.googleapis.com/books/v1/volumes", &[("q", words), ("maxResults", "12")]);
+    let google_key = key(store, "google_books_api_key.txt");
+    let mut google_query = vec![("q", words), ("maxResults", "12")];
+    google_query.extend(google_key.as_deref().map(|k| ("key", k)));
+    let google = get("https://www.googleapis.com/books/v1/volumes", &google_query);
     let open = get("https://openlibrary.org/search.json", &[("q", words), ("limit", "12"), ("fields", fields)]);
     let mut found = Vec::new();
     let mut error = None;
-    for (reply, read) in [(open, open_library as fn(&serde_json::Value) -> Vec<Edit>), (google, google_books)] {
+    let mut replies = vec![(open, open_library as fn(&serde_json::Value) -> Vec<Edit>), (google, google_books)];
+    if let Some(token) = key(store, "hardcover_token.txt") {
+        replies.insert(0, (ask_hardcover(&token, words), hardcover));
+    }
+    for (reply, read) in replies {
         match reply.and_then(|b| Ok(serde_json::from_slice(&b)?)) {
             Ok(value) => found.extend(read(&value)),
             Err(e) => error = Some(e),
@@ -118,6 +141,23 @@ pub fn look_up(words: &str) -> Result<Vec<Edit>> {
 fn words(value: &serde_json::Value, between: &str, most: usize) -> String {
     let list = value.as_array().into_iter().flatten().filter_map(|v| v.as_str());
     list.take(most).collect::<Vec<_>>().join(between)
+}
+fn hardcover(reply: &serde_json::Value) -> Vec<Edit> {
+    let hits = reply["data"]["search"]["results"]["hits"].as_array().into_iter().flatten();
+    hits.filter_map(|hit| {
+        let d = &hit["document"];
+        let series = &d["featured_series"];
+        let named = series["series"]["name"].as_str().map(str::to_owned);
+        Some(Edit {
+            title: d["title"].as_str()?.into(),
+            authors: words(&d["author_names"], "; ", 4),
+            series: named.unwrap_or_else(|| words(&d["series_names"], "", 1)),
+            series_index: series["position"].as_f64().map(|n| n.to_string()).unwrap_or_default(),
+            genres: words(&d["genres"], ", ", 5),
+            language: String::new(),
+        })
+    })
+    .collect()
 }
 fn open_library(reply: &serde_json::Value) -> Vec<Edit> {
     let docs = reply["docs"].as_array().into_iter().flatten();

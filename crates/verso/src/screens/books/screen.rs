@@ -184,6 +184,7 @@ impl Screen for Books {
             return;
         }
         let t = cx.theme;
+        self.draw_wallpaper(cx);
         self.thumbnails.home = self.is_home();
         let paste_enabled = self.paste_reason_with(cx.l10n).is_none();
         if let Some(selection) = &mut self.selection {
@@ -300,7 +301,8 @@ impl Screen for Books {
                 self.draw_continue(cx);
             }
         }
-        if self.is_home() && !self.books.is_empty() {
+        let titled = self.zen.as_ref().is_none_or(|z| !z.strip_titled());
+        if self.is_home() && !self.books.is_empty() && titled {
             let key = if self.home.recents(1).is_empty() { "home-start-reading" } else { "home-recent-heading" };
             cx.line(&cx.l10n.t(key), t.heading, self.header, HAlign::Left);
         }
@@ -345,6 +347,10 @@ impl Screen for Books {
                     ui_hint: !pressed && self.selection.is_none(),
                 };
                 let front = folder_tile::draw_tile(cx, tile, &self.store, &mut self.thumbnails);
+                let own = Rect { w: r.w.min(r.h * 2 / 3), ..r };
+                if self.zen.is_some() {
+                    self.draw_folder_cover(cx, path, own);
+                }
                 if parent_line {
                     let context = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
                     let context = path_tail(cx.text, &context, t.caption, cell.w);
@@ -377,6 +383,9 @@ impl Screen for Books {
             let home_entry = self.is_home().then(|| self.home.books.iter().find(|e| e.book.id == book.id)).flatten();
             let finished = state.map_or_else(|| home_entry.is_some_and(|e| e.status.finished), |s| s.finished);
             let did_not_finish = state.is_some_and(|s| s.did_not_finish);
+            if finished && !self.is_home() && self.zen.as_ref().is_some_and(|z| z.dims_finished()) {
+                cx.canvas.pale(cover);
+            }
             if finished {
                 draw_finished_badge(cx, cover);
             }
@@ -390,7 +399,10 @@ impl Screen for Books {
             if self.selection.is_none() && !self.is_home() {
                 let known = self.states_loaded || state.is_some();
                 let unread = known && state.is_none_or(|s| s.last_opened == 0 && !s.finished && s.position.0.is_empty());
+                let changed = state.is_some_and(|s| s.last_opened > 0 && book.stamp.modified_secs > s.last_opened);
+                let unread = unread || (changed && self.zen.as_ref().is_some_and(|z| z.updated_new()));
                 self.draw_marks(cx, book, cover, unread);
+                self.draw_look(cx, cover, state);
             }
             let title_style = if finished || did_not_finish {
                 t.small.weight(Weight::SemiBold).gray(FINISHED_TITLE)

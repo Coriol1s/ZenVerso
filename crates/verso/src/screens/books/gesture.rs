@@ -349,7 +349,7 @@ impl Books {
                 cx.redraw();
             } else if long {
                 self.open_menu(id, g.pos(), cx.theme);
-            } else {
+            } else if !self.first_tap(&id, g.pos(), cx) {
                 self.open(id, cx);
             }
         }

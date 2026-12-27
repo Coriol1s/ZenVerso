@@ -533,6 +533,7 @@ impl App {
                 match custom.target {
                     Target::Plugin(name) => request.plugin = Some(name),
                     Target::Menu(id) => request.menu = Some(id),
+                    Target::Action(id) => request.action = Some(id),
                     _ => return self.drawer_go(Go::View(Tab::Custom(i))),
                 }
                 let panel = zen::panel::Panel::new(&self.theme, self.canvas.bounds(), &store, waker, &request);
@@ -542,10 +543,14 @@ impl App {
             Do::Tile(tile) => self.press_tile(tile),
             Do::Networks => self.drawer_go(Go::Networks),
             Do::Koreader => self.drawer_go(Go::Koreader),
+            Do::Battery => {
+                let page = zen::battery::BatteryPage::new(&self.theme, self.canvas.bounds(), store);
+                self.apply(Action::Push(Box::new(page)));
+            }
             Do::Incognito => {
                 let off = crate::zen::incognito();
                 let text = if off { "Incognito off" } else { "Incognito: books read now stay out of History and the statistics" };
-                self.zen_update(text, |c| c.incognito = !c.incognito);
+                self.zen_update(text, crate::zen::Config::toggle_incognito);
             }
             Do::Lockdown if crate::zen::lockdown().is_some() => {
                 self.toast = Some(Toast::new("Hold the Lockdown button in Controls to unlock".to_owned(), None, Instant::now()));
@@ -565,19 +570,26 @@ impl App {
     /// goes from one to the other.
     pub(super) fn zen_schedule(&mut self, now: Instant) {
         let Some(services) = &self.services else { return };
-        let schedule = crate::zen::Config::load(&services.store).schedule;
-        self.zen_due = schedule.on().then(|| now + std::time::Duration::from_secs(60));
+        let mut config = crate::zen::Config::load(&services.store);
+        if config.incognito_until > 0 && !config.incognito {
+            // It ended by itself.
+            config = crate::zen::Config::update(&services.store, |c| c.incognito_until = 0);
+        }
+        let schedule = config.schedule;
+        let watch = schedule.on() || config.incognito_until > 0;
+        self.zen_due = watch.then(|| now + std::time::Duration::from_secs(60));
         if !schedule.on() {
             self.zen_evening = None;
             return;
         }
         let unix = crate::update::unix_now();
         let local = unix as i64 + i64::from(crate::clock::utc_offset(unix).unwrap_or(0));
-        let evening = schedule.is_evening((local.rem_euclid(86_400) / 60) as u16);
+        let minute = (local.rem_euclid(86_400) / 60) as u16;
+        let evening = if schedule.with_dark { self.dark_mode() } else { schedule.is_evening(minute) };
         if self.zen_evening.replace(evening) == Some(evening) {
             return;
         }
-        if schedule.night && self.dark_mode() != evening {
+        if schedule.night && !schedule.with_dark && self.dark_mode() != evening {
             if let Err(e) = services.store.update_settings(|s| s.dark_mode = evening) {
                 log::warn!("saving scheduled night mode: {e:#}");
             }
