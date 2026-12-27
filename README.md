@@ -1,10 +1,12 @@
 # ZenVerso
 
-**One reading app for jailbroken Kindles.** It has [ZenOS](https://github.com/xZenLabs/zen-os)'s
-Home, tabs and pull-down menu, opens books in [Verso](https://github.com/ShaderCompilation/Verso)'s
-fast reader, and runs your [KOReader](https://github.com/koreader/koreader) plugins, all
-without switching apps. The app is written in Rust; KOReader is only started when you open
-a plugin or one of its lists.
+**One reading app for jailbroken Kindles.** It combines [ZenOS](https://github.com/xZenLabs/zen-os)'s
+Home, tabs and pull-down menu with [Verso](https://github.com/ShaderCompilation/Verso)'s
+fast Rust reader, native Rust ports of eight essential plugins (**Z-Library**, **Anna's Archive**,
+**Kindle Virtual Library**, **Bookends**, **Customisable Sleep Screen**, **X-Ray**, **FileSync**,
+and **Rakuyomi** manga), and on-demand support for your remaining
+[KOReader](https://github.com/koreader/koreader) plugins — all without switching apps. KOReader is
+only started when you open a non-ported plugin or one of its own lists.
 
 <table>
   <tr>
@@ -23,8 +25,9 @@ a plugin or one of its lists.
 
 **Contents:** [Install](#install) · [First start](#first-start-bring-your-setup-over) ·
 [Where everything is](#where-everything-is) · [Key features](#key-features) ·
-[Plugins](#plugins) · [Updating](#updating) · [Formats](#book-formats) ·
-[Backup and removal](#backup-restore-and-removal) · [Limits](#limits) · [Building](#for-developers)
+[Built-in native modules](#built-in-native-modules) · [Plugins](#plugins) · [Updating](#updating) ·
+[Formats](#book-formats) · [Backup and removal](#backup-restore-and-removal) · [Limits](#limits) ·
+[Building](#for-developers)
 
 > [!NOTE]
 > ZenVerso is new. It has been tested in a simulator set to the Paperwhite 5 (11th
@@ -179,6 +182,25 @@ is never changed.
   Project Gutenberg, the Internet Archive's free books and your own OPDS catalogues.
 - **One-tap backup** of settings, positions, highlights and plugin data.
 - **Updates on the Kindle,** with an automatic way back if a new version does not start.
+
+## Built-in native modules
+
+Eight commonly used KOReader plugins are built natively in Rust inside ZenVerso so they run
+directly inside the app's UI, reader, and sleep lifecycle without starting KOReader. Duplicate
+KOReader Lua entries for all eight are hidden automatically from the Top Drawer, installed plugin
+list, GitHub plugin browser, and shortcut pickers, and any saved ZenOS shortcuts redirect straight
+to the native screen.
+
+| Module | Where to open | Highlights |
+| --- | --- | --- |
+| **Z-Library** | *Search* → **Z-Library**, or *Find books online* → **Z-Library** tab | Native `/eapi/` client with configurable and auto-discovered base URL, email/password or `remix_userid`/`remix_userkey` login (auto-importing existing credentials read-only from `zenverso/data/koreader/`), Search with language & format filters, Most Popular, Recommended, My Books (Favorites & Booklists), and background downloads into `Books/`. |
+| **Anna's Archive** | *Search* → **Anna's Archive**, or *Find books online* → **Anna's** tab | Mirror-rotating scraper with configurable mirrors and automatic fallback, language/format/sort filters, `/md5/` download resolver, optional supporter API key for fast downloads, and background downloads into `Books/`. |
+| **Kindle Virtual Library** | *Files* → *Library view* → **Kindle Library** (or the *Kindle Library* tab) | Pure-Rust read-only SQLite 3 + WAL reader for `/var/local/cc.db` showing native Kindle titles, authors, covers, and reading progress. First open of an uncached Kindle/KFX book runs a background job using the on-device `kindle-helper` / `kfxdedrm` pipeline to cache a readable EPUB in `zenverso/data/kindle-cache/` and opens it in Verso's reader. Manage cache in *Settings* → *Library* → *Kindle Library cache*. |
+| **Bookends** | *Tools* → **Bookends**, or *Settings* → *Reader* → **Bookends** | Configurable top and bottom reader status lines supporting tokens, inline `[icon=name]` icons, odd/even page filters, and per-line progress bars drawn directly in Verso's reader render pass. |
+| **Customisable Sleep Screen** | *Tools* → **Custom sleep screen**, or *Settings* → *Interface* → **Custom sleep screen** | Renders configurable book cover/info, reading progress bar, session & daily reading stats, streak, clock, and battery overlays directly when ZenVerso suspends. |
+| **X-Ray** | *Tools* → **X-Ray**, or hold a word while reading | Reads and writes `xray_cache.json` (`schema_version: "1.0"`, compatible with `ultimatejimmy/xray.koplugin`) and tracks live reading progress for spoiler-free character, location, term, historical figure, and timeline lookups in both an in-reader popup and a full browse screen. |
+| **FileSync** | *Files* → **FileSync (wireless file manager)** | Embedded Rust HTTP/1.1 wireless file manager for browsing, creating folders, renaming, deleting, and uploading files from an iPad or computer browser. Shows the Kindle's IP URL and QR code on screen, opens/closes the Kindle firewall port automatically, inhibits idle sleep while active, and strictly blocks any modification of `kmc/`, `libkh/`, `privesc_marker`, `JAILBROKEN`, `koreader/`, `ZenReader.sh`, `KOReader.sh`, and `documents/Downloads/`. |
+| **Rakuyomi** | *Search* → **Manga (Rakuyomi)**, or the *Manga* tab | Native manga catalog browser and CBZ chapter downloader (MangaDex v5 + optional Suwayomi server) with language and data-saver options, right-to-left `ComicInfo.xml` packing, and automatic opening of downloaded chapters directly in Verso's comic reader. |
 
 ## Plugins
 
