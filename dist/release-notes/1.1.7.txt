@@ -1,0 +1,6 @@
+ZenVerso 1.1.7 — BookBasket (IRCHighway) Timeout & DCC Parser Fixes
+
+- Wait 8 seconds after numeric 366 (RPL_ENDOFNAMES) for #ebooks before sending search or book requests, while actively reading the socket on a short 250ms read timeout so server PING keepalives are always answered promptly.
+- Give catalogue search results and book transfers their full configured timeout after joining and waiting, instead of letting connection/settle overhead consume the search timeout.
+- Serialize all IRCHighway connections process-wide so no parallel connections open from the same IP, cancel any in-flight BookBasket job before starting a new one, and send JOIN #ebooks strictly after receiving numeric 001.
+- Hardened CTCP DCC SEND parsing for quoted filenames with spaces, internal quotes, trailing reverse-DCC tokens, dotted-quad IPv4 addresses, and non-ASCII messages.

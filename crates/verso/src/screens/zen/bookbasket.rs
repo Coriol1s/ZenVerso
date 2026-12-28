@@ -253,6 +253,9 @@ impl BookBasketScreen {
         t: &Theme,
         work: impl FnOnce(JobControl) -> Done + Send + 'static,
     ) {
+        if let Some(prev) = self.job_ctrl.take() {
+            prev.cancel();
+        }
         let title = title.into();
         let waker = self.waker.clone();
         let ctrl = JobControl::with_waker(initial_phase, waker.clone());
