@@ -1,0 +1,6 @@
+ZenVerso 1.1.8 — BookBasket (IRCHighway) Working Search Fix (Live-Verified)
+
+- Automatically fall back between @search and @searchook on the same settled #ebooks connection if the primary search bot does not acknowledge within 12 seconds (fixes timeouts when @Search is unresponsive while @SearchOok is online).
+- Fixed a substring bug where "0 matches" matched "10 matches", "50 matches", "100 matches", and "1000 matches", causing valid search catalogues to abort as empty before DCC transfer.
+- Strip mIRC color/formatting codes from bot notices, surface Search denied / rate-limit and 404/442/439 channel rejection reasons directly, broaden catalogue DCC sender matching, and send standard 4-byte DCC acknowledgements during transfers.
+- Verified end-to-end live against irc.irchighway.net:6697 (TLS key probe/approval, 8s post-366 settle, @search -> @searchook fallback, quoted DCC SEND catalogue download, and 372 parsed EPUB results).

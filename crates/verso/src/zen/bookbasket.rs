@@ -43,6 +43,10 @@ const IRC_SETTLE_SECS: u64 = 8;
 /// Socket read timeout for the IRC control connection: short so waits keep
 /// polling and `PING`s are answered promptly.
 const IRC_READ_TIMEOUT: Duration = Duration::from_millis(250);
+/// If the primary search bot (`@search`) does not acknowledge within this window,
+/// automatically try the alternate official `#ebooks` search bot (`@searchook`)
+/// on the same already-settled connection.
+const IRC_BOT_FALLBACK_SECS: u64 = 12;
 const IRC_SEARCH_COOLDOWN_SECS: u64 = 15;
 
 /// Previously observed IPv4 route for IRCHighway's legacy key (routing hint
@@ -1050,7 +1054,59 @@ impl IrcMessage {
 }
 
 fn search_sender(sender: &str, configured: &str) -> bool {
-    [configured, "search", "searchook", "searchbot"].iter().any(|n| !n.is_empty() && sender.eq_ignore_ascii_case(n))
+    let s = sender.trim();
+    if s.is_empty() {
+        return false;
+    }
+    if !configured.is_empty() && s.eq_ignore_ascii_case(configured) {
+        return true;
+    }
+    let lower = s.to_ascii_lowercase();
+    lower == "search" || lower == "searchook" || lower == "searchbot" || lower.starts_with("search")
+}
+
+fn fallback_search_bot(primary: &str) -> Option<&'static str> {
+    if primary.eq_ignore_ascii_case("search") {
+        Some("searchook")
+    } else if primary.eq_ignore_ascii_case("searchook") {
+        Some("search")
+    } else {
+        None
+    }
+}
+
+/// Strips mIRC color (`\x03NN,MM`) and formatting control bytes so bot notices
+/// can be matched and shown cleanly.
+fn strip_irc_formatting(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x03' => {
+                // Up to 2 foreground digits, optional comma + up to 2 background digits.
+                let mut digits = 0;
+                while digits < 2 && chars.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                    chars.next();
+                    digits += 1;
+                }
+                if digits > 0 && chars.peek() == Some(&',') {
+                    let mut lookahead = chars.clone();
+                    lookahead.next();
+                    if lookahead.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                        chars.next();
+                        let mut bg = 0;
+                        while bg < 2 && chars.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+                            chars.next();
+                            bg += 1;
+                        }
+                    }
+                }
+            }
+            '\x02' | '\x0f' | '\x11' | '\x16' | '\x1d' | '\x1e' | '\x1f' => {}
+            _ => out.push(c),
+        }
+    }
+    out.trim().to_owned()
 }
 
 fn channel_provider_names(trailing: &str) -> Vec<String> {
@@ -1544,6 +1600,7 @@ fn receive_dcc(offer: &DccOffer, phase: &str, ctrl: &JobControl, deadline: Insta
     let mut sock = TcpStream::connect_timeout(&addr, Duration::from_secs(45).min(rem).max(Duration::from_secs(1)))
         .with_context(|| format!("DCC connection to {addr} failed"))?;
     sock.set_read_timeout(Some(Duration::from_millis(500)))?;
+    let _ = sock.set_write_timeout(Some(Duration::from_millis(500)));
 
     let mut data = Vec::with_capacity((offer.size as usize).min(2 * 1024 * 1024));
     let mut buf = [0u8; 4096];
@@ -1557,6 +1614,8 @@ fn receive_dcc(offer: &DccOffer, phase: &str, ctrl: &JobControl, deadline: Insta
             Ok(n) => {
                 data.extend_from_slice(&buf[..n]);
                 received += n as u64;
+                // Standard DCC acknowledgement (cumulative bytes received mod 2^32).
+                let _ = sock.write_all(&(received as u32).to_be_bytes());
                 if last_progress.elapsed() >= Duration::from_millis(250) || received == offer.size {
                     ctrl.set_transfer(phase, received, offer.size);
                     last_progress = Instant::now();
@@ -1794,6 +1853,109 @@ fn rate_limit_search(store: &Store, sess: &mut IrcSession, ctrl: &JobControl, de
     Ok(())
 }
 
+impl<S: Read + Write> IrcSession<S> {
+    /// Sends `@<bot> <query>` to `#ebooks` and waits for the catalogue `DCC SEND`
+    /// offer (or `None` when the search bot explicitly reports no matches).
+    ///
+    /// If the primary bot does not acknowledge within `fallback_after`, automatically
+    /// tries the alternate official `#ebooks` search bot (`@search` <-> `@searchook`)
+    /// on the same already-settled connection.
+    fn run_search_offer(
+        &mut self,
+        bot: &str,
+        query: &str,
+        fallback_after: Duration,
+        ctrl: &JobControl,
+        deadline: Instant,
+    ) -> Result<Option<DccOffer>> {
+        self.write_line(&format!("PRIVMSG #{IRC_CHANNEL} :@{bot} {query}"))?;
+        ctrl.set_phase("Waiting for catalogue results");
+
+        let mut fallback_bot = fallback_search_bot(bot);
+        let mut fallback_at = fallback_bot.map(|_| Instant::now() + fallback_after);
+
+        loop {
+            let Some(m) = self.next_message_until(ctrl, deadline, fallback_at)? else {
+                if let Some(fb) = fallback_bot.take() {
+                    fallback_at = None;
+                    ctrl.set_phase(format!("@{bot} did not reply; trying @{fb}"));
+                    self.write_line(&format!("PRIVMSG #{IRC_CHANNEL} :@{fb} {query}"))?;
+                    continue;
+                }
+                bail!("IRC server closed the connection");
+            };
+            if m.command == "KICK" && m.args.get(1).is_some_and(|u| u.eq_ignore_ascii_case(&self.nick)) {
+                bail!("Kicked from #{IRC_CHANNEL}: {}", strip_irc_formatting(&m.trailing));
+            }
+            if m.target(&self.nick) && matches!(m.command.as_str(), "404" | "442" | "439") {
+                let reason = strip_irc_formatting(&m.trailing);
+                if reason.is_empty() {
+                    bail!("IRC search rejected (numeric {})", m.command);
+                }
+                bail!("IRC search rejected ({}: {reason})", m.command);
+            }
+            if !m.target(&self.nick) {
+                continue;
+            }
+            let sender = m.sender();
+            let from_search = search_sender(sender, bot);
+            if m.command == "NOTICE" && from_search {
+                let clean = strip_irc_formatting(&m.trailing);
+                let lower = clean.to_ascii_lowercase();
+                log::info!("bookbasket: NOTICE from {sender}: {clean}");
+                if lower.contains("search denied")
+                    || lower.contains("denied")
+                    || lower.contains("too short")
+                    || lower.contains("must be at least")
+                    || lower.contains("already have")
+                    || (lower.contains("wait") && (lower.contains("second") || lower.contains("minute")))
+                {
+                    bail!("IRC search denied: {clean}");
+                }
+                if lower.contains("no results")
+                    || lower.contains("no matches")
+                    || lower.contains(" 0 matches")
+                    || lower.contains("returned 0 ")
+                    || lower.contains("sorry")
+                {
+                    return Ok(None);
+                }
+                if lower.contains("accepted") {
+                    fallback_bot = None;
+                    fallback_at = None;
+                    ctrl.set_phase("Search accepted; waiting for catalogue");
+                } else if lower.contains("matches") {
+                    fallback_bot = None;
+                    fallback_at = None;
+                    ctrl.set_phase("Matches found; waiting for catalogue");
+                }
+                continue;
+            }
+            if m.command != "PRIVMSG" || dcc_send_args(&m.trailing).is_none() {
+                continue;
+            }
+            let is_elevated = self.providers.iter().any(|p| p.eq_ignore_ascii_case(sender));
+            if !from_search && !is_elevated {
+                continue;
+            }
+            let offer = match parse_dcc_offer(&m.trailing, MAX_CATALOG_BYTES) {
+                Ok(o) => o,
+                Err(_) if !from_search => continue,
+                Err(e) => return Err(e),
+            };
+            let lower_file = offer.filename.to_ascii_lowercase();
+            let looks_like_catalogue = lower_file.contains("_results_for")
+                || lower_file.contains("results_for")
+                || lower_file.contains("results for")
+                || (from_search && (lower_file.ends_with(".zip") || lower_file.ends_with(".txt")));
+            if !looks_like_catalogue {
+                continue;
+            }
+            return Ok(Some(offer));
+        }
+    }
+}
+
 /// Searches IRCHighway `#ebooks` via `@<search_bot> <query>`, downloads and
 /// parses the DCC catalogue, caches the raw snapshot + discovered providers,
 /// and returns the filtered [`Catalog`].
@@ -1815,51 +1977,19 @@ pub fn search_irc(store: &Store, cfg: &BookBasketConfig, query: &str, ctrl: &Job
         sess.settle(Duration::from_secs(IRC_SETTLE_SECS), ctrl, wait_deadline)?;
         rate_limit_search(store, &mut sess, ctrl, wait_deadline)?;
         let bot = cfg.search_bot.trim_start_matches('@');
-        sess.write_line(&format!("PRIVMSG #{IRC_CHANNEL} :@{bot} {query}"))?;
         // The search timeout covers the bot's reply and the catalogue transfer;
         // connecting, joining and the waits above have already used part of
         // the first deadline.
         let deadline = Instant::now() + Duration::from_secs(cfg.search_timeout_secs);
-        ctrl.set_phase("Waiting for catalogue results");
-        loop {
-            let m = sess.next_message(ctrl, deadline)?;
-            if m.command == "KICK" && m.args.get(1).is_some_and(|u| u.eq_ignore_ascii_case(&sess.nick)) {
-                bail!("Kicked from #{IRC_CHANNEL}: {}", m.trailing);
-            }
-            if m.target(&sess.nick) && matches!(m.command.as_str(), "404" | "442" | "439") {
-                bail!("IRC search rejected (numeric {})", m.command);
-            }
-            if !m.target(&sess.nick) || !search_sender(m.sender(), bot) {
-                continue;
-            }
-            if m.command == "NOTICE" {
-                let lower = m.trailing.to_ascii_lowercase();
-                if lower.contains("sorry")
-                    || lower.contains("no results")
-                    || lower.contains("no matches")
-                    || lower.contains("0 matches")
-                {
-                    return Ok((String::new(), sess.providers.clone()));
-                }
-                if lower.contains("accepted") {
-                    ctrl.set_phase("Search accepted; waiting for catalogue");
-                } else if lower.contains("matches") {
-                    ctrl.set_phase("Matches found; waiting for catalogue");
-                }
-                continue;
-            }
-            if m.command != "PRIVMSG"
-                || !m.trailing.to_ascii_lowercase().contains("_results_for")
-                || dcc_send_args(&m.trailing).is_none()
-            {
-                continue;
-            }
-            let offer = parse_dcc_offer(&m.trailing, MAX_CATALOG_BYTES)?;
-            let raw = receive_dcc(&offer, "Receiving catalogue", ctrl, deadline)?;
-            ctrl.set_phase("Parsing search results");
-            let text = read_catalogue_bytes(&raw, &offer.filename)?;
-            return Ok((text, sess.providers.clone()));
-        }
+        let Some(offer) =
+            sess.run_search_offer(bot, query, Duration::from_secs(IRC_BOT_FALLBACK_SECS), ctrl, deadline)?
+        else {
+            return Ok((String::new(), sess.providers.clone()));
+        };
+        let raw = receive_dcc(&offer, "Receiving catalogue", ctrl, deadline)?;
+        ctrl.set_phase("Parsing search results");
+        let text = read_catalogue_bytes(&raw, &offer.filename)?;
+        Ok((text, sess.providers.clone()))
     })();
     sess.disconnect();
     let (content, providers) = run?;
@@ -2191,16 +2321,21 @@ pub fn download_irc_book(
             loop {
                 let m = sess.next_message(ctrl, deadline)?;
                 if m.command == "KICK" && m.args.get(1).is_some_and(|u| u.eq_ignore_ascii_case(&sess.nick)) {
-                    bail!("Kicked from #{IRC_CHANNEL}: {}", m.trailing);
+                    bail!("Kicked from #{IRC_CHANNEL}: {}", strip_irc_formatting(&m.trailing));
                 }
                 if m.target(&sess.nick) && matches!(m.command.as_str(), "404" | "442" | "439") {
-                    bail!("IRC download request rejected (numeric {})", m.command);
+                    let reason = strip_irc_formatting(&m.trailing);
+                    if reason.is_empty() {
+                        bail!("IRC download request rejected (numeric {})", m.command);
+                    }
+                    bail!("IRC download request rejected ({}: {reason})", m.command);
                 }
                 if !m.target(&sess.nick) || !m.sender().eq_ignore_ascii_case(&book.server) {
                     continue;
                 }
                 if m.command == "NOTICE" {
-                    let lower = m.trailing.to_ascii_lowercase();
+                    let clean = strip_irc_formatting(&m.trailing);
+                    let lower = clean.to_ascii_lowercase();
                     if lower.contains("try another server")
                         || lower.contains("doesn't exist")
                         || lower.contains("does not exist")
@@ -2663,6 +2798,36 @@ Search results for Dune
             line.clear();
             reader.read_line(&mut line).unwrap();
             assert_eq!(line.trim(), "PRIVMSG #ebooks :@search dune");
+
+            // Simulate @search staying silent until fallback fires -> client must
+            // automatically try @searchook on the same settled connection.
+            line.clear();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "PRIVMSG #ebooks :@searchook dune");
+
+            // Exact SearchOok wire replies (mIRC colors + 'returned 1000 matches' + quoted filename with space).
+            sock.write_all(
+                format!(
+                    ":SearchOok!ook@only.ook NOTICE {assigned} :\x031,9\x16\x02<<SearchBot>>\x02\x16 Your search for \"\x0312,09dune\x0301,09\" has been accepted. Searching...\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            sock.write_all(
+                format!(
+                    ":SearchOok!ook@only.ook NOTICE {assigned} :\x031,9\x16\x02<<SearchBot>>\x02\x16 Your search for \"\x0312,09dune\x0301,09\" returned 1000 matches. Sending results to you as\x0312 SearchOok_results_for_ dune.txt.zip\x0301,09. Search took 1.51 seconds.\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            sock.write_all(
+                format!(
+                    ":SearchOok!ook@only.ook PRIVMSG {assigned} :\x01DCC SEND \"SearchOok_results_for_ dune.txt.zip\" 1451616920 2058 21300\x01\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            sock.flush().unwrap();
         });
 
         let stream = TcpStream::connect(addr).unwrap();
@@ -2684,7 +2849,20 @@ Search results for Dune
         let start = Instant::now();
         sess.settle(Duration::from_millis(450), &ctrl, deadline).unwrap();
         assert!(start.elapsed() >= Duration::from_millis(400));
-        sess.write_line("PRIVMSG #ebooks :@search dune").unwrap();
+
+        let offer = sess
+            .run_search_offer("search", "dune", Duration::from_millis(350), &ctrl, deadline)
+            .unwrap()
+            .expect("expected fallback DCC offer");
+        assert_eq!(offer.filename, "SearchOok_results_for_ dune.txt.zip");
+        assert_eq!(offer.ip, Ipv4Addr::new(86, 133, 234, 152));
+        assert_eq!(offer.port, 2058);
+        assert_eq!(offer.size, 21300);
+
+        assert_eq!(
+            strip_irc_formatting("\x031,9\x16\x02<<SearchBot>>\x02\x16 Your search for \"\x0312,09dune\x0301,09\""),
+            "<<SearchBot>> Your search for \"dune\""
+        );
 
         server.join().unwrap();
     }
@@ -2709,5 +2887,32 @@ Search results for Dune
         drop(first);
         waiter.join().unwrap();
         assert!(acquired.load(Ordering::Acquire));
+    }
+
+    #[test]
+    #[ignore = "hits live irc.irchighway.net:6697"]
+    fn live_irchighway_search_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().to_path_buf());
+        let mut cfg = BookBasketConfig::load(&store);
+        let ctrl = JobControl::new("Live probe");
+        let obs = probe_server_key(&store, &cfg, &ctrl).expect("probe_server_key failed");
+        cfg = approve_server_key(&store, &obs, &ctrl).expect("approve_server_key failed");
+        let cat = search_irc(&store, &cfg, "foundation", &ctrl).expect("search_irc failed");
+        let snap = fs::read_to_string(store.root().join(LAST_SEARCH_FILE)).unwrap_or_default();
+        eprintln!(
+            "LIVE SEARCH OK: query={:?} total={} all_total={} parse_errors={} providers={} snap_len={} first={:?}",
+            cat.query,
+            cat.total,
+            cat.all_total,
+            cat.parse_errors,
+            cat.providers.len(),
+            snap.len(),
+            cat.books.first().map(|b| (&b.title, &b.author, &b.server))
+        );
+        if cat.all_total == 0 {
+            eprintln!("SNAP PREVIEW: {}", &snap[..snap.len().min(500)]);
+        }
+        assert!(cat.all_total > 0, "expected real catalogue hits from IRCHighway");
     }
 }
