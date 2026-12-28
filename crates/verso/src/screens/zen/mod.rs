@@ -1,6 +1,7 @@
 //! ZenVerso's own screens: plugins and the panel they run in, the launcher,
 //! highlights across books, online book search, and layout and setup.
 pub mod battery;
+pub mod bookbasket;
 pub mod details;
 pub mod filesync;
 pub mod floatdict;
@@ -60,7 +61,12 @@ impl Page {
         self.list.slot = t.target;
         self.list.page = at;
         let pager_h = t.target;
-        let body = Rect::new(self.area.x, self.area.y + self.reserved, self.area.w, self.area.h - self.reserved - pager_h - t.margin);
+        let body = Rect::new(
+            self.area.x,
+            self.area.y + self.reserved,
+            self.area.w,
+            self.area.h - self.reserved - pager_h - t.margin,
+        );
         self.list.place(body, self.row_h, t.margin);
         self.pager.place(Rect::new(self.area.x + t.margin, body.bottom(), self.area.w - 2 * t.margin, pager_h), t);
         self.pager.set(self.list.page, self.list.paging().pages());

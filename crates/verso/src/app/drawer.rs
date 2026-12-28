@@ -9,7 +9,7 @@ use super::App;
 use crate::geom::Rect;
 use crate::platform::{RefreshMode, SleepRefusal, Update, Waker, wifi};
 use crate::screens::TopDrawerBookAction;
-use crate::screens::top_drawer::{self, DrawerEvent, Go, DrawerWorker, NetOps, TopDrawer};
+use crate::screens::top_drawer::{self, DrawerEvent, DrawerWorker, Go, NetOps, TopDrawer};
 use crate::store::{AutoRotate, Store};
 use crate::sync::service::{Ask, Asker};
 use crate::ui::gesture::{Direction, Gesture};
@@ -492,11 +492,13 @@ impl App {
             crate::zen::plugins::NativePort::FileSync => Go::FileSync,
             crate::zen::plugins::NativePort::Rakuyomi => Go::Manga,
             crate::zen::plugins::NativePort::FloatDict => Go::FloatDictSettings,
+            crate::zen::plugins::NativePort::BookBasket => Go::BookBasket,
         };
         let action = match go {
             Go::Online => Action::Push(Box::new(zen::online::Online::new(t, bounds, store, waker))),
             Go::ZLibrary => Action::Push(Box::new(zen::online::Online::zlibrary(t, bounds, store, waker))),
             Go::AnnasArchive => Action::Push(Box::new(zen::online::Online::annas(t, bounds, store, waker))),
+            Go::BookBasket => Action::Push(Box::new(zen::bookbasket::BookBasketScreen::new(t, bounds, store, waker))),
             Go::XRay => Action::Push(Box::new(zen::xray::XRayScreen::new(t, bounds, store, None))),
             Go::WordReview => {
                 let book_id = crate::zen::xray::reading_position().map(|p| p.book_id);
@@ -559,6 +561,7 @@ impl App {
             Do::View(Tab::Online) => self.drawer_go(Go::Online),
             Do::View(Tab::ZLibrary) => self.drawer_go(Go::ZLibrary),
             Do::View(Tab::AnnasArchive) => self.drawer_go(Go::AnnasArchive),
+            Do::View(Tab::BookBasket) => self.drawer_go(Go::BookBasket),
             Do::View(Tab::XRay) => self.drawer_go(Go::XRay),
             Do::View(Tab::WordReview) => self.drawer_go(Go::WordReview),
             Do::View(Tab::FileSync) => self.drawer_go(Go::FileSync),
@@ -597,6 +600,7 @@ impl App {
                         crate::zen::plugins::NativePort::FileSync => Go::FileSync,
                         crate::zen::plugins::NativePort::Rakuyomi => Go::Manga,
                         crate::zen::plugins::NativePort::FloatDict => Go::FloatDictSettings,
+                        crate::zen::plugins::NativePort::BookBasket => Go::BookBasket,
                     };
                     return self.drawer_go(go);
                 }
@@ -620,14 +624,21 @@ impl App {
             }
             Do::Incognito => {
                 let off = crate::zen::incognito();
-                let text = if off { "Incognito off" } else { "Incognito: books read now stay out of History and the statistics" };
+                let text = if off {
+                    "Incognito off"
+                } else {
+                    "Incognito: books read now stay out of History and the statistics"
+                };
                 self.zen_update(text, crate::zen::Config::toggle_incognito);
             }
             Do::Lockdown if crate::zen::lockdown().is_some() => {
-                self.toast = Some(Toast::new("Hold the Lockdown button in Controls to unlock".to_owned(), None, Instant::now()));
+                self.toast =
+                    Some(Toast::new("Hold the Lockdown button in Controls to unlock".to_owned(), None, Instant::now()));
                 self.needs_redraw = true;
             }
-            Do::Lockdown => self.zen_update("Locked. Hold the same button in Controls to unlock", |c| c.lockdown.on = true),
+            Do::Lockdown => {
+                self.zen_update("Locked. Hold the same button in Controls to unlock", |c| c.lockdown.on = true)
+            }
         }
     }
     fn zen_update(&mut self, toast: &str, edit: impl FnOnce(&mut crate::zen::Config)) {

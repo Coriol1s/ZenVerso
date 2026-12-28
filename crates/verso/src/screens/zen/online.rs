@@ -4,7 +4,7 @@
 //! directly from the top-level drawer.
 use super::{Job, Page, failed};
 use crate::geom::Rect;
-use crate::gfx::{HAlign, Icon};
+use crate::gfx::{HAlign, Icon, Weight};
 use crate::library::{Book, covers::CoverImage};
 use crate::platform::{KeyAction, TextInput, Waker};
 use crate::screens::books::{cover_title_style, synopsis_html};
@@ -13,7 +13,7 @@ use crate::screens::paged_text::PagedText;
 use crate::screens::{Action, EventCx, Screen};
 use crate::store::{Catalog, Store};
 use crate::ui::gesture::Gesture;
-use crate::ui::theme::{INK, INK2, PAPER, Theme};
+use crate::ui::theme::{INK, INK2, LINE, PAPER, Theme};
 use crate::ui::widget::DrawCx;
 use crate::ui::widgets::{Button, ButtonKind, Keyboard, ListEvent, Row, Segmented, Sheet, TextField};
 use crate::zen::annas::{self, AnnasConfig, SearchResult as AnnasItem};
@@ -29,11 +29,13 @@ pub enum OnlineTab {
     All,
     ZLibrary,
     Annas,
+    Irc,
     Catalogs,
 }
 
 impl OnlineTab {
-    const ALL_TABS: [OnlineTab; 4] = [OnlineTab::All, OnlineTab::ZLibrary, OnlineTab::Annas, OnlineTab::Catalogs];
+    const ALL_TABS: [OnlineTab; 5] =
+        [OnlineTab::All, OnlineTab::ZLibrary, OnlineTab::Annas, OnlineTab::Irc, OnlineTab::Catalogs];
     fn index(self) -> usize {
         Self::ALL_TABS.iter().position(|t| *t == self).unwrap_or(0)
     }
@@ -58,7 +60,7 @@ enum Item {
     Local(Box<Book>),
     Online(Found),
     Catalog(Catalog),
-    ZLibBook(ZLibItem),
+    ZLibBook(Box<ZLibItem>),
     ZLibBooklist(ZLibList),
     ZLibSectionPick(ZLibSection),
     ZLibCycleLang,
@@ -74,6 +76,7 @@ enum Item {
     AnnasNextMirror,
     AnnasSettingsToggle,
     AnnasEdit(Prompt),
+    OpenBookBasket,
     Note,
 }
 
@@ -149,7 +152,7 @@ impl Online {
         let reserved = if standalone { t.target + t.mm(5.0) } else { 2 * t.target + t.mm(7.5) };
         let page = Page::new(t, screen, title, reserved);
         let strip = page.strip(t);
-        let mut tabs = Segmented::texts(&["All", "Z-Library", "Anna's", "Catalogs"], tab.index());
+        let mut tabs = Segmented::texts(&["All", "Z-Library", "Anna's", "IRC", "Catalogs"], tab.index());
         let field_y = if standalone {
             strip.y + t.mm(2.5)
         } else {
@@ -353,7 +356,7 @@ impl Online {
                 let (cfg, q) = (self.annas.clone(), words.to_owned());
                 self.start_wifi_job("annas search", move || Done::AnnasSearch(annas::search(&cfg, &q)));
             }
-            OnlineTab::Catalogs => {}
+            OnlineTab::Irc | OnlineTab::Catalogs => {}
         }
         self.rows(cx.theme);
     }
@@ -406,10 +409,40 @@ impl Online {
             OnlineTab::All => self.rows_all(&mut rows, &mut items),
             OnlineTab::ZLibrary => self.rows_zlib(&mut rows, &mut items),
             OnlineTab::Annas => self.rows_annas(&mut rows, &mut items),
+            OnlineTab::Irc => self.rows_irc(&mut rows, &mut items),
             OnlineTab::Catalogs => self.rows_catalogs(&mut rows, &mut items),
         }
         self.items = items;
         self.page.set(rows, t);
+    }
+
+    fn rows_irc(&self, rows: &mut Vec<Row>, items: &mut Vec<Item>) {
+        use crate::zen::bookbasket::{self, IRC_CHANNEL, IRC_HOST, IRC_PORT};
+        let cfg = bookbasket::BookBasketConfig::load(&self.store);
+        let basket = bookbasket::read_basket(&self.store);
+        let last = bookbasket::last_search(&self.store, &cfg).ok();
+        rows.push(
+            Row::new("Open BookBasket (IRCHighway)")
+                .sub(format!("{IRC_HOST}:{IRC_PORT} #{IRC_CHANNEL} · {} in basket", basket.len()))
+                .icon(Icon::Globe)
+                .chevron(),
+        );
+        items.push(Item::OpenBookBasket);
+        if let Some(cache) = last {
+            rows.push(
+                Row::new(format!("Last IRC search: {}", cache.query))
+                    .sub(format!("{} matching books · tap to open BookBasket", cache.books.len()))
+                    .icon(Icon::Search)
+                    .chevron(),
+            );
+            items.push(Item::OpenBookBasket);
+        }
+        rows.push(
+            Row::new("IRCHighway #ebooks (BookBasket)")
+                .sub("Direct TLS + DCC search, provider filtering, reading basket, and batch EPUB downloads.")
+                .dim(),
+        );
+        items.push(Item::Note);
     }
 
     fn rows_all(&self, rows: &mut Vec<Row>, items: &mut Vec<Item>) {
@@ -424,7 +457,11 @@ impl Online {
                 Some(Ok(found)) if found.is_empty() => "Nothing found".to_owned(),
                 Some(Ok(found)) => {
                     for f in found {
-                        rows.push(Row::new(f.title.clone()).sub(format!("{} · {}", f.author, source.name())).icon(Icon::Globe));
+                        rows.push(
+                            Row::new(f.title.clone())
+                                .sub(format!("{} · {}", f.author, source.name()))
+                                .icon(Icon::Globe),
+                        );
                         items.push(Item::Online(f.clone()));
                     }
                     continue;
@@ -443,7 +480,7 @@ impl Online {
                                 .icon(Icon::BookOpen)
                                 .chevron(),
                         );
-                        items.push(Item::ZLibBook(b.clone()));
+                        items.push(Item::ZLibBook(Box::new(b.clone())));
                     }
                 }
                 Err(e) => {
@@ -482,14 +519,10 @@ impl Online {
     }
 
     fn rows_zlib(&self, rows: &mut Vec<Row>, items: &mut Vec<Item>) {
-        let lang_label = zlibrary::LANGUAGES
-            .iter()
-            .find(|(k, _)| *k == self.zlib.language)
-            .map_or("Any language", |(_, l)| *l);
-        let fmt_label = zlibrary::FORMATS
-            .iter()
-            .find(|(k, _)| *k == self.zlib.format)
-            .map_or("Any format", |(_, l)| *l);
+        let lang_label =
+            zlibrary::LANGUAGES.iter().find(|(k, _)| *k == self.zlib.language).map_or("Any language", |(_, l)| *l);
+        let fmt_label =
+            zlibrary::FORMATS.iter().find(|(k, _)| *k == self.zlib.format).map_or("Any format", |(_, l)| *l);
         let sec_label = match self.zlib_section {
             ZLibSection::Search => "Search",
             ZLibSection::Popular => "Most Popular",
@@ -498,11 +531,7 @@ impl Online {
             ZLibSection::Booklists => "Booklists",
         };
         let auth_short = if self.zlib.has_auth() {
-            if self.zlib.email.is_empty() {
-                format!("ID {}", self.zlib.remix_userid)
-            } else {
-                self.zlib.email.clone()
-            }
+            if self.zlib.email.is_empty() { format!("ID {}", self.zlib.remix_userid) } else { self.zlib.email.clone() }
         } else if self.zlib.has_email_password() {
             format!("{} (auto-login)", self.zlib.email)
         } else {
@@ -554,14 +583,20 @@ impl Online {
             );
             items.push(Item::ZLibEdit(Prompt::ZLibUserId));
             rows.push(
-                Row::new("Set remix_userkey")
-                    .sub("Manual session key")
-                    .value(if self.zlib.remix_userkey.is_empty() { "Not set" } else { "Configured" }),
+                Row::new("Set remix_userkey").sub("Manual session key").value(if self.zlib.remix_userkey.is_empty() {
+                    "Not set"
+                } else {
+                    "Configured"
+                }),
             );
             items.push(Item::ZLibEdit(Prompt::ZLibUserKey));
             rows.push(Row::new("Base URL").sub(self.zlib.normalized_base()).chevron());
             items.push(Item::ZLibEdit(Prompt::ZLibBaseUrl));
-            rows.push(Row::new("Auto-discover working domain").sub("Checks /eapi/info/domains/singlelogin & mirrors").icon(Icon::Globe));
+            rows.push(
+                Row::new("Auto-discover working domain")
+                    .sub("Checks /eapi/info/domains/singlelogin & mirrors")
+                    .icon(Icon::Globe),
+            );
             items.push(Item::ZLibDiscover);
             if self.zlib.has_auth() || self.zlib.has_email_password() {
                 rows.push(Row::new("Sign out").sub("Clears saved Z-Library credentials in ZenVerso"));
@@ -621,10 +656,7 @@ impl Online {
                     items.push(Item::ZLibAccountToggle);
                 }
                 rows.push(
-                    Row::new("Browse Most Popular")
-                        .sub("Works even without signing in")
-                        .icon(Icon::BookOpen)
-                        .chevron(),
+                    Row::new("Browse Most Popular").sub("Works even without signing in").icon(Icon::BookOpen).chevron(),
                 );
                 items.push(Item::ZLibSectionPick(ZLibSection::Popular));
             }
@@ -648,7 +680,7 @@ impl Online {
             Some(Ok(books)) => {
                 for b in books {
                     rows.push(Row::new(b.title.clone()).sub(b.subtitle()).icon(Icon::BookOpen).chevron());
-                    items.push(Item::ZLibBook(b.clone()));
+                    items.push(Item::ZLibBook(Box::new(b.clone())));
                 }
             }
         }
@@ -657,14 +689,9 @@ impl Online {
     fn rows_annas(&self, rows: &mut Vec<Row>, items: &mut Vec<Item>) {
         let mirror = self.annas_last_mirror.clone().unwrap_or_else(|| self.annas.current_mirror());
         let key_note = if self.annas.supporter_key.is_empty() { "no key" } else { "supporter key" };
-        let lang_label = annas::LANGUAGES
-            .iter()
-            .find(|(k, _)| *k == self.annas.language)
-            .map_or("Any language", |(_, l)| *l);
-        let fmt_label = annas::FORMATS
-            .iter()
-            .find(|(k, _)| *k == self.annas.format)
-            .map_or("Any format", |(_, l)| *l);
+        let lang_label =
+            annas::LANGUAGES.iter().find(|(k, _)| *k == self.annas.language).map_or("Any language", |(_, l)| *l);
+        let fmt_label = annas::FORMATS.iter().find(|(k, _)| *k == self.annas.format).map_or("Any format", |(_, l)| *l);
         rows.push(
             Row::new(if self.annas_settings {
                 "‹ Back to Anna's results".to_owned()
@@ -738,11 +765,10 @@ impl Online {
         let expected = zlibrary::expected_download_path(&book, &dir);
         let existing = expected.is_file().then_some(expected);
         let signed_in = self.zlib.has_auth() || self.zlib.has_email_password();
-        let has_hash = !book.hash.is_empty();
-        let card = ZLibCard::new(epoch, cx.theme, self.screen, book.clone(), existing, signed_in, has_hash, cx.l10n);
+        let card = ZLibCard::new(epoch, cx.theme, self.screen, book.clone(), existing, signed_in, true, cx.l10n);
         let (cw, ch) = (card.cover_rect.w.max(1) as u32, card.cover_rect.h.max(1) as u32);
         self.card = Some(card);
-        if has_hash {
+        {
             let (cfg, b) = (self.zlib.clone(), book.clone());
             self.start_wifi_job("zlibrary details", move || Done::ZLibDetails(epoch, zlibrary::book_details(&cfg, &b)));
         }
@@ -775,7 +801,9 @@ impl Screen for Online {
             let r = Rect::new(b.x + t.margin, b.y + t.mm(6.0), b.w - 2 * t.margin, t.mm(28.0));
             let text = match self.tab {
                 OnlineTab::Catalogs => "No OPDS catalogues added yet. Add yours in Settings, Library.",
-                _ => "Searches this device, Project Gutenberg, Internet Archive, Z-Library, and Anna's Archive. Tap a tab above to browse or filter one source.",
+                _ => {
+                    "Searches this device, Project Gutenberg, Internet Archive, Z-Library, and Anna's Archive. Tap a tab above to browse or filter one source."
+                }
             };
             cx.paragraph(text, t.body.gray(INK2), r, HAlign::Left);
         }
@@ -813,9 +841,9 @@ impl Screen for Online {
                 Some(ZLibCardEvent::Open(path, book)) => {
                     let fallback = card.book.clone();
                     self.card = None;
-                    let book = book.map(|b| *b).or_else(|| {
-                        sources::find_in_library(&self.store, &path, &fallback.title, &fallback.author)
-                    });
+                    let book = book
+                        .map(|b| *b)
+                        .or_else(|| sources::find_in_library(&self.store, &path, &fallback.title, &fallback.author));
                     if let Some(book) = book {
                         return Action::OpenBook(Box::new(book));
                     }
@@ -836,7 +864,9 @@ impl Screen for Online {
         if self.page.top.on_gesture(&g) {
             return Action::Pop;
         }
-        if !self.standalone && let Some(idx) = self.tabs.on_gesture(&g) {
+        if !self.standalone
+            && let Some(idx) = self.tabs.on_gesture(&g)
+        {
             self.tab = OnlineTab::from_index(idx);
             self.keyboard.visible = false;
             self.field.focused = false;
@@ -873,7 +903,7 @@ impl Screen for Online {
                 catalog,
             ))),
             Some(Tapped::ZLibBook(book)) => {
-                self.open_zlib_card(book, cx);
+                self.open_zlib_card(*book, cx);
                 Action::None
             }
             Some(Tapped::ZLibBooklist(list)) => {
@@ -979,14 +1009,23 @@ impl Screen for Online {
             }
             Some(Tapped::AnnasEdit(prompt)) => {
                 match prompt {
-                    Prompt::AnnasKey => {
-                        self.begin_prompt(prompt, "Anna's Archive secret key", &self.annas.supporter_key.clone(), "Save")
-                    }
+                    Prompt::AnnasKey => self.begin_prompt(
+                        prompt,
+                        "Anna's Archive secret key",
+                        &self.annas.supporter_key.clone(),
+                        "Save",
+                    ),
                     Prompt::AnnasMirror => self.begin_prompt(prompt, "https://annas-archive.gd", "", "Add"),
                     _ => {}
                 }
                 Action::None
             }
+            Some(Tapped::OpenBookBasket) => Action::Push(Box::new(super::bookbasket::BookBasketScreen::new(
+                cx.theme,
+                self.screen,
+                self.store.clone(),
+                self.waker.clone(),
+            ))),
             None => Action::None,
         }
     }
@@ -1078,9 +1117,8 @@ impl Screen for Online {
                     {
                         match res {
                             Ok(detailed) => {
-                                let need_cover = card.cover.is_none()
-                                    && card.book.cover.is_empty()
-                                    && !detailed.cover.is_empty();
+                                let need_cover =
+                                    card.cover.is_none() && card.book.cover.is_empty() && !detailed.cover.is_empty();
                                 if need_cover {
                                     fetch_new_cover = Some((
                                         detailed.cover.clone(),
@@ -1182,9 +1220,11 @@ enum ZLibCardEvent {
     SaveFavorite,
 }
 
-/// Native Book Detail Card opened when tapping a Z-Library title: displays
-/// cover, metadata, paged synopsis/description, and Download / Open / Save
-/// actions.
+/// Native Kindle Store-style Book Detail Card opened when tapping a Z-Library
+/// title: displays cover + hero header (title, subtitle, author, series, star
+/// rating, format/size/pages/year), full-width paged Synopsis ("About this
+/// book"), Genres & Categories, and Product details (Publisher, Publication
+/// date, Print length, Language, Edition, ISBN-13/10, ASIN, Z-Library scores).
 struct ZLibCard {
     epoch: u64,
     book: ZLibItem,
@@ -1203,6 +1243,8 @@ struct ZLibCard {
     primary: Button,
     secondary: Button,
     cover_rect: Rect,
+    hero_rect: Rect,
+    divider_y: i32,
     text_rect: Rect,
     note_rect: Rect,
 }
@@ -1219,7 +1261,7 @@ impl ZLibCard {
         details_loading: bool,
         l10n: crate::i18n::L10n,
     ) -> Self {
-        let height = if screen.w > screen.h { screen.h } else { screen.h * 4 / 5 };
+        let height = if screen.w > screen.h { screen.h } else { screen.h * 9 / 10 };
         let sheet = Sheet::open(book.title.clone(), height, screen, t);
         let text = Self::build_text(&book, details_loading, t, l10n);
         let note = existing_path.as_ref().map(|_| "Already in your Books library".to_owned());
@@ -1241,6 +1283,8 @@ impl ZLibCard {
             primary: Button::new("Download", ButtonKind::Primary),
             secondary: Button::new("Close", ButtonKind::Secondary),
             cover_rect: Rect::default(),
+            hero_rect: Rect::default(),
+            divider_y: 0,
             text_rect: Rect::default(),
             note_rect: Rect::default(),
         };
@@ -1248,49 +1292,37 @@ impl ZLibCard {
         this
     }
 
-    fn build_text(book: &ZLibItem, loading: bool, t: &Theme, l10n: crate::i18n::L10n) -> PagedText {
-        let mut lines = Vec::new();
-        if !book.author.is_empty() {
-            lines.push(format!("Author: {}", book.author));
-        }
-        let mut quick = Vec::new();
-        if !book.extension.is_empty() {
-            quick.push(book.extension.to_uppercase());
-        }
-        if !book.filesize.is_empty() {
-            quick.push(book.filesize.clone());
-        }
-        if !book.year.is_empty() && book.year != "0" {
-            quick.push(book.year.clone());
-        }
-        if !book.language.is_empty() {
-            quick.push(book.language.clone());
-        }
-        if !quick.is_empty() {
-            lines.push(quick.join(" · "));
-        }
-        if !book.publisher.is_empty() {
-            lines.push(format!("Publisher: {}", book.publisher));
-        }
-        if !book.pages.is_empty() {
-            lines.push(format!("Pages: {}", book.pages));
-        }
-        if !book.series.is_empty() {
-            lines.push(format!("Series: {}", book.series));
-        }
-        if !book.isbn.is_empty() {
-            lines.push(format!("ISBN: {}", book.isbn));
+    fn rating_summary(book: &ZLibItem) -> Option<String> {
+        if !book.rating_value.is_empty() {
+            let val: f32 = book.rating_value.parse().unwrap_or(0.0);
+            let filled = val.round().clamp(0.0, 5.0) as usize;
+            let stars = format!("{}{}", "★".repeat(filled), "☆".repeat(5 - filled));
+            if book.rating_count > 0 {
+                return Some(format!("{stars} {} ({} ratings)", book.rating_value, book.rating_count));
+            }
+            return Some(format!("{stars} {} / 5.0", book.rating_value));
         }
         if !book.rating.is_empty() {
-            lines.push(format!("Rating: {}", book.rating));
+            return Some(format!("Z-Library score: {}", book.rating));
         }
-        let meta = lines.join("\n");
-        let mut blocks: Vec<_> = if meta.is_empty() {
-            Vec::new()
-        } else {
-            styled_blocks(&[crate::dictionary::Block::plain(meta)], t, l10n).collect()
-        };
+        None
+    }
+
+    fn build_text(book: &ZLibItem, loading: bool, t: &Theme, l10n: crate::i18n::L10n) -> PagedText {
+        use crate::dictionary::{Block, BlockKind};
+        let mut raw_blocks: Vec<Block> = Vec::new();
+
+        // 1. About this book / Synopsis
+        raw_blocks.push(Block {
+            kind: BlockKind::Heading,
+            text: "About this book".into(),
+            spans: Vec::new(),
+            depth: 0,
+        });
         let desc = book.description.trim();
+        let mut blocks: Vec<_> = styled_blocks(&raw_blocks, t, l10n).collect();
+        raw_blocks.clear();
+
         if !desc.is_empty() {
             let is_html = desc
                 .match_indices('<')
@@ -1298,7 +1330,99 @@ impl ZLibCard {
             let html = if is_html { desc.to_owned() } else { synopsis_html(desc) };
             blocks.extend(styled_blocks(&crate::dictionary::html_blocks(&html), t, l10n));
         } else if loading {
-            blocks.extend(styled_blocks(&[crate::dictionary::Block::plain("Loading full details…")], t, l10n));
+            blocks.extend(styled_blocks(&[Block::plain("Loading synopsis and store details…")], t, l10n));
+        } else {
+            blocks.extend(styled_blocks(&[Block::plain("No synopsis available for this edition.")], t, l10n));
+        }
+
+        // 2. Genres & Categories
+        if !book.categories.is_empty() {
+            raw_blocks.push(Block { kind: BlockKind::Gap, text: String::new(), spans: Vec::new(), depth: 0 });
+            raw_blocks.push(Block {
+                kind: BlockKind::Heading,
+                text: "Genres & categories".into(),
+                spans: Vec::new(),
+                depth: 0,
+            });
+            raw_blocks.push(Block::plain(book.categories.join(" · ")));
+        }
+
+        // 3. Product details (Kindle Store-style metadata list)
+        let mut details: Vec<String> = Vec::new();
+        if !book.publisher.is_empty() {
+            details.push(format!("Publisher: {}", book.publisher));
+        }
+        let pub_date = if !book.published_date.is_empty() {
+            book.published_date.as_str()
+        } else if !book.year.is_empty() && book.year != "0" {
+            book.year.as_str()
+        } else {
+            ""
+        };
+        if !pub_date.is_empty() {
+            details.push(format!("Publication date: {pub_date}"));
+        }
+        if !book.pages.is_empty() {
+            details.push(format!("Print length: {} pages", book.pages));
+        }
+        if !book.language.is_empty() {
+            details.push(format!("Language: {}", book.language));
+        }
+        if !book.series.is_empty() {
+            details.push(format!("Series: {}", book.series));
+        }
+        if !book.edition.is_empty() {
+            details.push(format!("Edition: {}", book.edition));
+        }
+        if !book.volume.is_empty() {
+            details.push(format!("Volume: {}", book.volume));
+        }
+        if !book.extension.is_empty() || !book.filesize.is_empty() {
+            let mut file_parts = Vec::new();
+            if !book.extension.is_empty() {
+                file_parts.push(book.extension.to_uppercase());
+            }
+            if !book.filesize.is_empty() {
+                file_parts.push(book.filesize.clone());
+            }
+            details.push(format!("File: {}", file_parts.join(" · ")));
+        }
+        if !book.isbn13.is_empty() {
+            details.push(format!("ISBN-13: {}", book.isbn13));
+        }
+        if !book.isbn10.is_empty() {
+            details.push(format!("ISBN-10: {}", book.isbn10));
+        }
+        if !book.asin.is_empty() {
+            details.push(format!("ASIN: {}", book.asin));
+        }
+        if book.isbn13.is_empty() && book.isbn10.is_empty() && !book.isbn.is_empty() {
+            details.push(format!("Identifier: {}", book.isbn));
+        }
+        if !book.interest_score.is_empty() || !book.quality_score.is_empty() {
+            let mut scores = Vec::new();
+            if !book.interest_score.is_empty() {
+                scores.push(format!("Interest {}/5.0", book.interest_score));
+            }
+            if !book.quality_score.is_empty() {
+                scores.push(format!("File quality {}/5.0", book.quality_score));
+            }
+            details.push(format!("Z-Library: {}", scores.join(" · ")));
+        }
+        if !details.is_empty() {
+            raw_blocks.push(Block { kind: BlockKind::Rule, text: String::new(), spans: Vec::new(), depth: 0 });
+            raw_blocks.push(Block {
+                kind: BlockKind::Heading,
+                text: "Product details".into(),
+                spans: Vec::new(),
+                depth: 0,
+            });
+            for line in details {
+                raw_blocks.push(Block::plain(line));
+            }
+        }
+        if !raw_blocks.is_empty() {
+            blocks.extend(styled_blocks(&raw_blocks, t, l10n));
         }
         PagedText::new(blocks, "zlibrary details")
     }
@@ -1340,12 +1464,15 @@ impl ZLibCard {
         self.primary.place(Rect::new(c.right() - half, btn_y, half, t.button_h), t);
         self.note_rect = Rect::new(c.x, btn_y - gap - t.row, c.w, t.row);
 
-        let cover_w = t.mm(26.0).min(c.w / 3).max(t.mm(20.0));
+        let cover_w = t.mm(24.0).min(c.w / 4).max(t.mm(18.0));
         let cover_h = cover_w * 3 / 2;
         self.cover_rect = Rect::new(c.x, c.y, cover_w, cover_h);
-        let text_x = self.cover_rect.right() + gap;
-        let floor = self.note_rect.y - gap;
-        self.text_rect = Rect::new(text_x, c.y, (c.right() - text_x).max(1), (floor - c.y).max(1));
+        let hero_x = self.cover_rect.right() + gap;
+        self.hero_rect = Rect::new(hero_x, c.y, (c.right() - hero_x).max(1), cover_h);
+        self.divider_y = self.cover_rect.bottom() + t.mm(2.5);
+        let body_y = self.divider_y + t.mm(2.5);
+        let floor = self.note_rect.y - t.mm(1.5);
+        self.text_rect = Rect::new(c.x, body_y, c.w.max(1), (floor - body_y).max(1));
         self.text.place(self.text_rect, t);
     }
 
@@ -1409,7 +1536,7 @@ impl ZLibCard {
         let t = cx.theme;
         self.sheet.draw(cx);
         if let Some(cover) = &self.cover {
-            cover.blit(cx.canvas, self.cover_rect);
+            cover.blit_fitted(cx.canvas, self.cover_rect);
             cx.canvas.stroke_rounded_rect(self.cover_rect, t.radius, t.border as f32, INK);
         } else {
             cx.canvas.fill_rounded_rect(self.cover_rect, t.radius, PAPER);
@@ -1444,6 +1571,69 @@ impl ZLibCard {
                 );
             }
         }
+
+        // Kindle Store-style hero metadata beside the cover.
+        let h = self.hero_rect;
+        let mut hy = h.y;
+        let title_h = t.mm(10.5).min(h.h / 3).max(t.mm(6.0));
+        cx.text.draw_lines(
+            cx.canvas,
+            &self.book.title,
+            t.heading.weight(Weight::SemiBold),
+            Rect::new(h.x, hy, h.w, title_h),
+            HAlign::Left,
+            2,
+        );
+        hy += title_h + t.mm(0.6);
+        let line_h = t.mm(5.0);
+        if !self.book.subtitle.is_empty() && hy + line_h <= h.bottom() {
+            cx.line(&self.book.subtitle, t.small.gray(INK2), Rect::new(h.x, hy, h.w, line_h), HAlign::Left);
+            hy += line_h;
+        }
+        if !self.book.author.is_empty() && hy + line_h <= h.bottom() {
+            cx.line(
+                &format!("by {}", self.book.author),
+                t.body.weight(Weight::SemiBold),
+                Rect::new(h.x, hy, h.w, line_h + t.mm(0.5)),
+                HAlign::Left,
+            );
+            hy += line_h + t.mm(0.8);
+        }
+        if !self.book.series.is_empty() && hy + line_h <= h.bottom() {
+            cx.line(
+                &format!("Series: {}", self.book.series),
+                t.small.gray(INK2),
+                Rect::new(h.x, hy, h.w, line_h),
+                HAlign::Left,
+            );
+            hy += line_h;
+        }
+        if let Some(rating) = Self::rating_summary(&self.book)
+            && hy + line_h <= h.bottom()
+        {
+            cx.line(&rating, t.small, Rect::new(h.x, hy, h.w, line_h), HAlign::Left);
+            hy += line_h;
+        }
+        let mut specs = Vec::new();
+        if !self.book.extension.is_empty() {
+            specs.push(self.book.extension.to_uppercase());
+        }
+        if !self.book.filesize.is_empty() {
+            specs.push(self.book.filesize.clone());
+        }
+        if !self.book.pages.is_empty() {
+            specs.push(format!("{} pp", self.book.pages));
+        }
+        if !self.book.year.is_empty() && self.book.year != "0" {
+            specs.push(self.book.year.clone());
+        }
+        if !specs.is_empty() && hy + line_h <= h.bottom() {
+            cx.line(&specs.join(" · "), t.caption.gray(INK2), Rect::new(h.x, hy, h.w, line_h), HAlign::Left);
+        }
+
+        let c = self.sheet.content(t);
+        cx.hline(self.divider_y, c.x, c.right(), t.hairline, LINE);
+
         self.text.draw(cx);
         if let Some(note) = &self.note {
             cx.line(note, t.small.gray(if self.note_is_error { INK } else { INK2 }), self.note_rect, HAlign::Left);
@@ -1486,7 +1676,7 @@ enum Tapped {
     Local(Box<Book>),
     Online(Found),
     Catalog(Catalog),
-    ZLibBook(ZLibItem),
+    ZLibBook(Box<ZLibItem>),
     ZLibBooklist(ZLibList),
     ZLibSectionPick(ZLibSection),
     ZLibCycleLang,
@@ -1502,6 +1692,7 @@ enum Tapped {
     AnnasNextMirror,
     AnnasSettingsToggle,
     AnnasEdit(Prompt),
+    OpenBookBasket,
 }
 
 trait CloneTap {
@@ -1530,6 +1721,7 @@ impl CloneTap for Option<&Item> {
             Item::AnnasNextMirror => Some(Tapped::AnnasNextMirror),
             Item::AnnasSettingsToggle => Some(Tapped::AnnasSettingsToggle),
             Item::AnnasEdit(p) => Some(Tapped::AnnasEdit(*p)),
+            Item::OpenBookBasket => Some(Tapped::OpenBookBasket),
             Item::Note => None,
         }
     }
@@ -1580,9 +1772,6 @@ mod tests {
         ));
 
         // Tapping outside the sheet closes the card.
-        assert!(matches!(
-            tap(&mut card, crate::geom::Point::new(5, 5)),
-            Some(ZLibCardEvent::Close)
-        ));
+        assert!(matches!(tap(&mut card, crate::geom::Point::new(5, 5)), Some(ZLibCardEvent::Close)));
     }
 }

@@ -108,6 +108,7 @@ pub enum NativePort {
     FileSync,
     Rakuyomi,
     FloatDict,
+    BookBasket,
 }
 
 /// Maps a KOReader plugin folder name, repo name, or menu ID to its native
@@ -145,6 +146,9 @@ pub fn native_route(raw: &str) -> Option<NativePort> {
     }
     if compact.contains("floatdict") || compact.contains("floatingdict") {
         return Some(NativePort::FloatDict);
+    }
+    if compact.contains("bookbasket") || compact.contains("irchighway") {
+        return Some(NativePort::BookBasket);
     }
     None
 }
@@ -281,7 +285,12 @@ pub fn install(store: &Store, repo: &str, branch: &str) -> Result<String> {
 /// (or `main.lua` alone) nearest the top.
 fn plugin_root(names: &[String]) -> Option<PathBuf> {
     let with = |file: &str| -> Vec<PathBuf> {
-        names.iter().map(Path::new).filter(|p| p.ends_with(file)).filter_map(|p| p.parent().map(Path::to_owned)).collect()
+        names
+            .iter()
+            .map(Path::new)
+            .filter(|p| p.ends_with(file))
+            .filter_map(|p| p.parent().map(Path::to_owned))
+            .collect()
     };
     let (main, meta) = (with("main.lua"), with("_meta.lua"));
     let depth = |p: &&PathBuf| p.components().count();
@@ -371,9 +380,14 @@ mod tests {
     #[test]
     fn installs_release_and_source_zips_and_replaces_the_old_copy() {
         let dir = tempfile::tempdir().unwrap();
-        let release = zip_of(&[("nice.koplugin/main.lua", "1"), ("nice.koplugin/_meta.lua", ""), ("nice.koplugin/old.lua", "")]);
+        let release =
+            zip_of(&[("nice.koplugin/main.lua", "1"), ("nice.koplugin/_meta.lua", ""), ("nice.koplugin/old.lua", "")]);
         assert_eq!(unpack(&release, dir.path(), "other", &receipt()).unwrap(), "nice");
-        let source = zip_of(&[("nice.koplugin-main/main.lua", "2"), ("nice.koplugin-main/_meta.lua", ""), ("nice.koplugin-main/spec/main.lua", "")]);
+        let source = zip_of(&[
+            ("nice.koplugin-main/main.lua", "2"),
+            ("nice.koplugin-main/_meta.lua", ""),
+            ("nice.koplugin-main/spec/main.lua", ""),
+        ]);
         assert_eq!(unpack(&source, dir.path(), "nice.koplugin", &receipt()).unwrap(), "nice");
         let to = dir.path().join("nice.koplugin");
         assert_eq!(std::fs::read_to_string(to.join("main.lua")).unwrap(), "2");
@@ -404,6 +418,8 @@ mod tests {
             ("rakuyomi", NativePort::Rakuyomi),
             ("FloatDict.koplugin", NativePort::FloatDict),
             ("Floating-Dictionary.koplugin", NativePort::FloatDict),
+            ("bookbasket.koplugin", NativePort::BookBasket),
+            ("bookbasket_open", NativePort::BookBasket),
         ];
         for (name, expected) in cases {
             assert!(is_native_port(name), "should hide {name}");

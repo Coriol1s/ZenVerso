@@ -39,8 +39,9 @@ Paths below start at `crates/verso/src/` unless they begin with `dist/`, `script
 | `formats.rs` | Which formats count as one kind for *Formats to show* |
 | `network.rs` | Wi-Fi networks through `dist/kindle/host/network.lua` |
 | `sources.rs` | Get books: Project Gutenberg and the Internet Archive, plus shared download arrival signaling (`mark_arrived`, `safe_file_name`) |
-| `zlibrary.rs` | Native Z-Library `/eapi/` client (`zen-zlibrary.json`), domain auto-discovery, email/password or `remix_userid`/`remix_userkey` auth, read-only credential auto-import from `zenverso/data/koreader/`, search/popular/recommended/my books, atomic downloads into `Books/` |
+| `zlibrary.rs` | Native Z-Library `/eapi/` client (`zen-zlibrary.json`), domain auto-discovery, email/password or `remix_userid`/`remix_userkey` auth, read-only credential auto-import from `zenverso/data/koreader/`, search/popular/recommended/my books, multi-source store-metadata enrichment (Z-Library EAPI + HTML + Google Books + Open Library), atomic downloads into `Books/` |
 | `annas.rs` | Native Anna's Archive scraper (`zen-annas.json`), mirror rotation/fallback, language/format/sort filters, `/md5/` resolver, optional supporter API key, atomic downloads into `Books/` |
+| `bookbasket.rs` | Native Rust port of `bookbasket-koreader` (`zen-bookbasket.json` + `bookbasket/`): IRCHighway `#ebooks` TLS client (strict CA or SPKI pin + TLS-only server key inspection), public-IPv4-checked DCC SEND receiver, `parseLineV2` catalogue parser, provider filtering, reading basket, EPUB unwrap/validation, filename cleanup & verified moves into `Books/` |
 | `kindle_lib.rs` | Pure-Rust read-only SQLite 3 + WAL reader for `/var/local/cc.db`, plus background on-device `kindle-helper` / Java / `kfxdedrm` conversion cache in `zenverso/data/kindle-cache/` |
 | `bookends.rs` | Configurable header/footer token engine (`BookendsConfig`), inline `[icon=name]` tokens, and per-line progress bars drawn inside the reader render pass |
 | `sleep_screen.rs` | Customisable sleep screen layout and overlay renderer (`SleepScreenConfig`) hooked into `App::draw_sleep_screen` |
@@ -53,7 +54,7 @@ Paths below start at `crates/verso/src/` unless they begin with `dist/`, `script
 ### Screens: `screens/zen/`
 
 `settings.rs` (the settings window: every place is a `Place`, `rows()` builds its list, including `Bookends`, `SleepScreen`, `KindleLib`, `ButtonIcons`, and `FloatDict*`),
-`networks.rs`, `details.rs`, `battery.rs`, `launcher.rs` (with optional ZenOS recent-book cover strip via `launcher_book_covers`), `online.rs` (`All | Z-Library | Anna's | Catalogs` tabs plus standalone Z-Library detail card / Anna's entry points), `highlights.rs`, `plugins.rs`,
+`networks.rs`, `details.rs`, `battery.rs`, `launcher.rs` (with optional ZenOS recent-book cover strip via `launcher_book_covers`), `online.rs` (`All | Z-Library | Anna's | IRC | Catalogs` tabs plus standalone Z-Library Kindle Store-style detail card / Anna's entry points), `bookbasket.rs` (`BookBasketScreen` full IRCHighway `#ebooks` hub, search, multi-select, basket, providers, downloads, rename plan, history, diagnostics & TLS key approval), `highlights.rs`, `plugins.rs`,
 `xray.rs` (`XRayPopup` + `XRayScreen`), `filesync.rs` (`FileSyncScreen` with IP + QR code + live log), `rakuyomi.rs` (`RakuyomiScreen` with auto-open on download),
 `floatdict.rs` (`FloatDictCard`, `FloatActionMenu`, `WordReviewPopup`), `word_review.rs` (`WordReviewScreen` 3-column grid + Flashcards with live StarDict flip and cascade lookup),
 `setup.rs` (import and backups), `panel.rs` (KOReader inside the app). `mod.rs` has the shared
@@ -107,8 +108,8 @@ the framebuffer (a shared file), the input (a Unix datagram socket) and the devi
 | `zenverso/data/settings.json` | Verso's settings |
 | `zenverso/data/zen.json` | Everything `Config` holds (including Bookends and Sleep Screen configs) |
 | `zenverso/data/zen-collections.json`, `zen-details.json` | Collections, corrected details |
-| `zenverso/data/zen-zlibrary.json`, `zen-annas.json`, `zen-rakuyomi.json` | Native Z-Library, Anna's Archive and Rakuyomi state |
-| `zenverso/data/kindle-cache/`, `zenverso/data/xray/` | Cached Kindle Library conversions and X-Ray caches |
+| `zenverso/data/zen-zlibrary.json`, `zen-annas.json`, `zen-rakuyomi.json`, `zen-bookbasket.json` | Native Z-Library, Anna's Archive, Rakuyomi and BookBasket state |
+| `zenverso/data/bookbasket/`, `zenverso/data/kindle-cache/`, `zenverso/data/xray/` | BookBasket basket/cache/history/providers, cached Kindle Library conversions, and X-Ray caches |
 | `zenverso/data/library.json`, `books/<id>.json` | Library index, a book's position and state |
 | `zenverso/data/wallpaper.jpg`, `folder-covers/<folder name>.jpg` | Wallpaper and folder pictures |
 | `zenverso/data/battery.jsonl` | Battery history |

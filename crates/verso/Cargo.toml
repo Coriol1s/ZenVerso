@@ -52,6 +52,10 @@ pulldown-cmark = { version = "0.13", default-features = false }
 unicode-normalization = { workspace = true }
 caseless = { workspace = true }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls", "gzip"] }
+# Direct TLS for native IRCHighway / BookBasket (already in Cargo.lock via ureq).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1"
+webpki-roots = "1"
 # Percent-encoding for OPDS hrefs and search queries (already brought in by ureq;
 # named here so the OPDS resolver doesn't need the `url` crate's IDNA tables).
 percent-encoding = "2"

@@ -5,10 +5,12 @@
 pub mod annas;
 pub mod backup;
 pub mod battery;
+pub mod bookbasket;
 pub mod bookends;
 pub mod collections;
 pub mod details;
 pub mod filesync;
+pub mod floatdict;
 pub mod formats;
 pub mod host;
 pub mod import;
@@ -17,7 +19,6 @@ pub mod look;
 pub mod menu;
 pub mod network;
 pub mod plugins;
-pub mod floatdict;
 pub mod rakuyomi;
 pub mod sleep_screen;
 pub mod sources;
@@ -51,6 +52,7 @@ pub enum Tab {
     Online,
     ZLibrary,
     AnnasArchive,
+    BookBasket,
     KindleLibrary,
     XRay,
     WordReview,
@@ -81,7 +83,7 @@ pub enum Tab {
     Custom(u8),
 }
 impl Tab {
-    pub const ALL: [Tab; 33] = [
+    pub const ALL: [Tab; 34] = [
         Tab::Home,
         Tab::Library,
         Tab::Books,
@@ -92,6 +94,7 @@ impl Tab {
         Tab::Online,
         Tab::ZLibrary,
         Tab::AnnasArchive,
+        Tab::BookBasket,
         Tab::KindleLibrary,
         Tab::XRay,
         Tab::WordReview,
@@ -128,6 +131,7 @@ impl Tab {
             Tab::Online => "Get books",
             Tab::ZLibrary => "Z-Library",
             Tab::AnnasArchive => "Anna's Archive",
+            Tab::BookBasket => "IRCHighway",
             Tab::KindleLibrary => "Kindle Library",
             Tab::XRay => "X-Ray",
             Tab::WordReview => "Word Review",
@@ -166,6 +170,7 @@ impl Tab {
             Tab::Online => Icon::Globe,
             Tab::ZLibrary => Icon::BookOpen,
             Tab::AnnasArchive => Icon::Globe,
+            Tab::BookBasket => Icon::Globe,
             Tab::KindleLibrary => Icon::Library,
             Tab::XRay => Icon::Search,
             Tab::WordReview => Icon::Bookmark,
@@ -304,7 +309,11 @@ impl Do {
         let tiles = Tile::ALL.into_iter().filter(|t| *t != Tile::Settings).map(Do::Tile);
         let views = Tab::ALL.into_iter().filter(|t| *t != Tab::Launcher).map(Do::View);
         let own = (0..config.customs.len() as u8).map(|i| Do::View(Tab::Custom(i)));
-        tiles.chain([Do::Networks, Do::Incognito, Do::Lockdown, Do::Koreader, Do::Battery]).chain(views).chain(own).collect()
+        tiles
+            .chain([Do::Networks, Do::Incognito, Do::Lockdown, Do::Koreader, Do::Battery])
+            .chain(views)
+            .chain(own)
+            .collect()
     }
 }
 
@@ -554,7 +563,16 @@ pub struct Lockdown {
 }
 impl Default for Lockdown {
     fn default() -> Self {
-        Self { on: false, settings: true, context: true, lookup: false, hold: false, swipe: false, passages: false, magnify: false }
+        Self {
+            on: false,
+            settings: true,
+            context: true,
+            lookup: false,
+            hold: false,
+            swipe: false,
+            passages: false,
+            magnify: false,
+        }
     }
 }
 
@@ -975,11 +993,7 @@ impl Config {
     }
     pub fn icon_override_count(&self) -> usize {
         self.button_icons.len()
-            + self
-                .launcher
-                .iter()
-                .filter(|l| matches!(l, Launch::Folder { icon: Some(_), .. }))
-                .count()
+            + self.launcher.iter().filter(|l| matches!(l, Launch::Folder { icon: Some(_), .. })).count()
     }
     pub fn reset_all_button_icons(&mut self) {
         self.button_icons.clear();
@@ -1047,7 +1061,12 @@ impl Config {
     /// Home is always reachable, the bar never overflows, and nothing shows twice.
     fn fix(&mut self) {
         let mut seen = Vec::new();
-        self.tabs.retain(|t| !seen.contains(t) && { seen.push(*t); true });
+        self.tabs.retain(|t| {
+            !seen.contains(t) && {
+                seen.push(*t);
+                true
+            }
+        });
         if !self.tabs.contains(&Tab::Home) {
             self.tabs.insert(0, Tab::Home);
         }
@@ -1062,7 +1081,12 @@ impl Config {
         self.look.bar_icon_size = self.look.bar_icon_size.clamp(1, 3);
         self.quote_size = self.quote_size.clamp(6.0, 40.0);
         let mut seen = Vec::new();
-        self.home.retain(|p| !seen.contains(&p.widget) && { seen.push(p.widget); true });
+        self.home.retain(|p| {
+            !seen.contains(&p.widget) && {
+                seen.push(p.widget);
+                true
+            }
+        });
         for p in &mut self.home {
             p.size = p.size.clamp(1, SIZES);
         }
@@ -1097,7 +1121,17 @@ pub fn clock(unix: u64, twenty_four: bool) -> (String, String) {
         if twenty_four { format!("{hour:02}:{minute:02}") } else { format!("{}:{minute:02}", (hour + 11) % 12 + 1) };
     const DAYS: [&str; 7] = ["Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday"];
     const MONTHS: [&str; 12] = [
-        "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
         "December",
     ];
     let (_, month, date) = crate::clock::civil_from_days(day);

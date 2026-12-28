@@ -23,6 +23,7 @@ pub enum Go {
     Online,
     ZLibrary,
     AnnasArchive,
+    BookBasket,
     XRay,
     WordReview,
     FloatDictSettings,
@@ -246,7 +247,8 @@ impl ZenMenu {
         let here = |e: &&Entry| e.tab == tab && inside.map_or(e.inside != "more_tools", |m| e.inside == m);
         let from = |e: &Entry| {
             // Never show a second (KOReader Lua) instance of any natively ported plugin.
-            if plugins::is_native_port(&e.plugin) || plugins::is_native_port(&e.id) || plugins::is_native_port(&e.title) {
+            if plugins::is_native_port(&e.plugin) || plugins::is_native_port(&e.id) || plugins::is_native_port(&e.title)
+            {
                 return None;
             }
             own(e).or_else(|| {
@@ -326,6 +328,7 @@ impl ZenMenu {
                 page("Device", PageId::Advanced),
             ],
             TOOLS => vec![
+                go("BookBasket (IRCHighway)", Go::BookBasket).more(),
                 go("X-Ray", Go::XRay).more(),
                 go("Bookends", Go::Bookends).more(),
                 go("Custom sleep screen", Go::SleepScreenSettings).more().ends(),
@@ -390,6 +393,7 @@ impl ZenMenu {
                 rows.push(go("Find books online", Go::Online));
                 rows.push(go("Z-Library", Go::ZLibrary));
                 rows.push(go("Anna's Archive", Go::AnnasArchive));
+                rows.push(go("IRCHighway (BookBasket)", Go::BookBasket));
                 rows.push(go("Manga (Rakuyomi)", Go::Manga));
                 rows.push(page("My catalogs", PageId::Catalogs));
             }
@@ -431,9 +435,11 @@ impl ZenMenu {
                 }
             })
             .collect();
-        all.extend(self.pinned.iter().filter_map(|(name, title)| {
-            Some(button(Icon::Pin, go(title, Go::Plugin(self.plugin(name)?))))
-        }));
+        all.extend(
+            self.pinned
+                .iter()
+                .filter_map(|(name, title)| Some(button(Icon::Pin, go(title, Go::Plugin(self.plugin(name)?))))),
+        );
         if book.is_some() && !self.current.is_empty() {
             all.insert(0, heading(&self.current));
         }
@@ -469,7 +475,13 @@ fn draw_button(cx: &mut DrawCx, r: Rect, icon: Icon, label: &str, on: bool, pres
     }
     cx.canvas.stroke_circle(x as f32, y as f32, radius as f32, t.border as f32, if pending { LINE } else { INK });
     let size = t.mm(5.4);
-    let ink = if dark { PAPER } else if pending { INK3 } else { INK };
+    let ink = if dark {
+        PAPER
+    } else if pending {
+        INK3
+    } else {
+        INK
+    };
     cx.icon(icon, Rect::new(x - size / 2, y - size / 2, size, size), size, ink);
     let text = Rect::new(r.x + 2, y + radius + t.mm(0.6), r.w - 4, t.mm(4.8));
     let style = crate::ui::widgets::button::shrink_to(cx.text, label, t.small, text.w, 0.75);
@@ -483,9 +495,10 @@ impl TopDrawer {
     pub fn with_zen(mut self, t: &Theme, store: Store) -> Self {
         let config = Config::load(&store);
         let home = store.home_summary();
-        let current = home.as_ref().and_then(|h| h.resume()).map_or_else(String::new, |e| {
-            format!("{} · {}%", e.book.metadata.title, (e.status.progress + 50) / 100)
-        });
+        let current = home
+            .as_ref()
+            .and_then(|h| h.resume())
+            .map_or_else(String::new, |e| format!("{} · {}%", e.book.metadata.title, (e.status.progress + 50) / 100));
         let thumb_w = t.mm(22.0).max(1) as u32;
         let thumb_h = (thumb_w * 3 / 2).max(1);
         let load_covers = config.launcher_book_covers;
@@ -772,11 +785,8 @@ impl TopDrawer {
             }
             Hit::Less | Hit::More => {
                 let warm = zen.warm && self.warmth.is_some();
-                let (slider, max) = if warm {
-                    (&mut self.warmth, self.range.warmth)
-                } else {
-                    (&mut self.light, self.range.brightness)
-                };
+                let (slider, max) =
+                    if warm { (&mut self.warmth, self.range.warmth) } else { (&mut self.light, self.range.brightness) };
                 let slider = slider.as_mut()?;
                 let step = if hit == Hit::More { 1.0 } else { -1.0 };
                 slider.value = (slider.value + step).clamp(0.0, f32::from(max));
@@ -908,10 +918,27 @@ impl TopDrawer {
                         } else {
                             cx.canvas.fill_rounded_rect(cover_r, t.radius, PAPER);
                             let inset = t.mm(1.4);
-                            let tr = Rect::new(cover_r.x + inset, cover_r.y + cover_r.h / 7, (cover_r.w - 2 * inset).max(1), cover_r.h / 2);
-                            cx.text.draw_lines(cx.canvas, &book.title, t.caption.weight(Weight::SemiBold), tr, HAlign::Center, 3);
+                            let tr = Rect::new(
+                                cover_r.x + inset,
+                                cover_r.y + cover_r.h / 7,
+                                (cover_r.w - 2 * inset).max(1),
+                                cover_r.h / 2,
+                            );
+                            cx.text.draw_lines(
+                                cx.canvas,
+                                &book.title,
+                                t.caption.weight(Weight::SemiBold),
+                                tr,
+                                HAlign::Center,
+                                3,
+                            );
                             if !book.author.is_empty() {
-                                let ar = Rect::new(cover_r.x + inset, cover_r.bottom() - cover_r.h / 4, (cover_r.w - 2 * inset).max(1), cover_r.h / 5);
+                                let ar = Rect::new(
+                                    cover_r.x + inset,
+                                    cover_r.bottom() - cover_r.h / 4,
+                                    (cover_r.w - 2 * inset).max(1),
+                                    cover_r.h / 5,
+                                );
                                 cx.line(&book.author, t.caption.gray(INK2), ar, HAlign::Center);
                             }
                         }
@@ -963,7 +990,11 @@ impl TopDrawer {
                         Do::Lockdown => crate::zen::lockdown().is_some(),
                         _ => false,
                     };
-                    let title = if *other == Do::Lockdown && on { "Hold to unlock".into() } else { other.label(&zen.config, cx.l10n) };
+                    let title = if *other == Do::Lockdown && on {
+                        "Hold to unlock".into()
+                    } else {
+                        other.label(&zen.config, cx.l10n)
+                    };
                     (if on { TileState::On } else { TileState::Off }, title)
                 }
             };

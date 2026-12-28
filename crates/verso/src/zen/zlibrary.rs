@@ -39,14 +39,8 @@ pub const LANGUAGES: [(&str, &str); 8] = [
     ("chinese", "Chinese"),
 ];
 
-pub const FORMATS: [(&str, &str); 6] = [
-    ("", "Any format"),
-    ("epub", "EPUB"),
-    ("pdf", "PDF"),
-    ("mobi", "MOBI"),
-    ("fb2", "FB2"),
-    ("cbz", "CBZ"),
-];
+pub const FORMATS: [(&str, &str); 6] =
+    [("", "Any format"), ("epub", "EPUB"), ("pdf", "PDF"), ("mobi", "MOBI"), ("fb2", "FB2"), ("cbz", "CBZ")];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -99,8 +93,7 @@ impl ZLibConfig {
     /// credentials exist.
     pub fn load(store: &Store) -> Self {
         let path = Self::path(store);
-        let mut cfg: Self =
-            std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut cfg: Self = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         if !cfg.has_auth() {
             let mut roots = vec![host::home(store)];
             if let Some(ko) = host::koreader()
@@ -160,18 +153,32 @@ pub struct BookItem {
     pub id: String,
     pub hash: String,
     pub title: String,
+    pub subtitle: String,
     pub author: String,
     pub extension: String,
     pub filesize: String,
     pub year: String,
+    pub published_date: String,
     pub language: String,
     pub cover: String,
     pub description: String,
     pub publisher: String,
     pub pages: String,
     pub series: String,
+    pub edition: String,
+    pub volume: String,
+    pub categories: Vec<String>,
     pub isbn: String,
+    pub isbn10: String,
+    pub isbn13: String,
+    pub asin: String,
     pub rating: String,
+    pub rating_value: String,
+    pub rating_count: u32,
+    pub interest_score: String,
+    pub quality_score: String,
+    pub href: String,
+    pub md5: String,
 }
 
 impl BookItem {
@@ -199,26 +206,57 @@ impl BookItem {
         parts.join(" — ")
     }
 
-    /// Merges richer fields from a `/eapi/book/{id}/{hash}` detail reply onto
-    /// `self` without discarding fields already known from search results.
+    /// Merges richer fields from a `/eapi/book/{id}/{hash}` detail reply or
+    /// metadata enrichment onto `self` without discarding fields already known.
     pub fn merge_details(&self, detailed: BookItem) -> BookItem {
         let pick = |new: String, old: &str| if new.trim().is_empty() { old.to_owned() } else { new };
+        let pick_longer = |new: String, old: &str| {
+            if new.trim().len() > old.trim().len() { new } else { old.to_owned() }
+        };
+        let mut categories = self.categories.clone();
+        for cat in detailed.categories {
+            let trimmed = cat.trim();
+            if !trimmed.is_empty() && !categories.iter().any(|c| c.eq_ignore_ascii_case(trimmed)) {
+                categories.push(trimmed.to_owned());
+            }
+        }
+        let (rating_value, rating_count) = if !detailed.rating_value.trim().is_empty()
+            && (self.rating_value.trim().is_empty() || detailed.rating_count > self.rating_count)
+        {
+            (detailed.rating_value, detailed.rating_count)
+        } else {
+            (self.rating_value.clone(), self.rating_count)
+        };
         BookItem {
             id: pick(detailed.id, &self.id),
             hash: pick(detailed.hash, &self.hash),
             title: pick(detailed.title, &self.title),
+            subtitle: pick(detailed.subtitle, &self.subtitle),
             author: pick(detailed.author, &self.author),
             extension: pick(detailed.extension, &self.extension),
             filesize: pick(detailed.filesize, &self.filesize),
             year: pick(detailed.year, &self.year),
+            published_date: pick(detailed.published_date, &self.published_date),
             language: pick(detailed.language, &self.language),
             cover: pick(detailed.cover, &self.cover),
-            description: pick(detailed.description, &self.description),
+            description: pick_longer(detailed.description, &self.description),
             publisher: pick(detailed.publisher, &self.publisher),
             pages: pick(detailed.pages, &self.pages),
             series: pick(detailed.series, &self.series),
+            edition: pick(detailed.edition, &self.edition),
+            volume: pick(detailed.volume, &self.volume),
+            categories,
             isbn: pick(detailed.isbn, &self.isbn),
+            isbn10: pick(detailed.isbn10, &self.isbn10),
+            isbn13: pick(detailed.isbn13, &self.isbn13),
+            asin: pick(detailed.asin, &self.asin),
             rating: pick(detailed.rating, &self.rating),
+            rating_value,
+            rating_count,
+            interest_score: pick(detailed.interest_score, &self.interest_score),
+            quality_score: pick(detailed.quality_score, &self.quality_score),
+            href: pick(detailed.href, &self.href),
+            md5: pick(detailed.md5, &self.md5),
         }
     }
 }
@@ -263,7 +301,10 @@ fn api_client() -> Client {
 
 fn auth_headers(cfg: &ZLibConfig) -> Vec<(String, String)> {
     let mut headers = vec![
-        ("source".to_owned(), if cfg.source_header.is_empty() { "android".to_owned() } else { cfg.source_header.clone() }),
+        (
+            "source".to_owned(),
+            if cfg.source_header.is_empty() { "android".to_owned() } else { cfg.source_header.clone() },
+        ),
         ("Accept".to_owned(), "application/json, text/javascript, */*; q=0.01".to_owned()),
     ];
     if cfg.has_auth() {
@@ -350,16 +391,13 @@ fn parse_eapi_json(body: &[u8], status: u16) -> Result<serde_json::Value> {
     if status == 429 {
         bail!("Z-Library is rate-limiting searches right now (HTTP 429); try again shortly");
     }
-    let value: serde_json::Value = serde_json::from_slice(body)
-        .with_context(|| format!("Z-Library returned HTTP {status} (not JSON)"))?;
+    let value: serde_json::Value =
+        serde_json::from_slice(body).with_context(|| format!("Z-Library returned HTTP {status} (not JSON)"))?;
     if value.get("success").and_then(|v| v.as_i64()) == Some(0)
         || value.get("success").and_then(|v| v.as_bool()) == Some(false)
     {
-        let msg = value
-            .get("error")
-            .or_else(|| value.get("message"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("request rejected");
+        let msg =
+            value.get("error").or_else(|| value.get("message")).and_then(|v| v.as_str()).unwrap_or("request rejected");
         if msg.eq_ignore_ascii_case("Access denied") {
             bail!("Z-Library requires sign-in (open Account & Filters above)");
         }
@@ -386,11 +424,7 @@ pub fn discover_domain(cfg: &ZLibConfig) -> Result<String> {
                 && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&ans.body)
             {
                 if let Some(domain) = val.get("domains").and_then(|d| d.as_array()).and_then(|arr| {
-                    arr.iter().find_map(|item| {
-                        item.get("domain")
-                            .and_then(|s| s.as_str())
-                            .or_else(|| item.as_str())
-                    })
+                    arr.iter().find_map(|item| item.get("domain").and_then(|s| s.as_str()).or_else(|| item.as_str()))
                 }) {
                     return Ok(normalize_base_url(domain));
                 }
@@ -478,19 +512,456 @@ pub fn booklist_books(cfg: &ZLibConfig, list: &Booklist) -> Result<Vec<BookItem>
     Ok(parse_books(&val))
 }
 
-/// Fetches full metadata, cover URL, and synopsis from `/eapi/book/{id}/{hash}`.
+/// Fetches full metadata, cover URL, synopsis, categories, ratings, and ISBNs
+/// from `/eapi/book/{id}/{hash}`, then enriches any missing Kindle Store-style
+/// fields (synopsis, star rating, genres/categories, pages, publication date,
+/// ISBN-10/13, high-res cover) from Google Books and Open Library.
 pub fn book_details(cfg: &ZLibConfig, book: &BookItem) -> Result<BookItem> {
-    ensure!(!book.id.is_empty() && !book.hash.is_empty(), "missing Z-Library book id or hash");
-    let active = if cfg.has_auth() || cfg.has_email_password() {
-        ensure_session(cfg).unwrap_or_else(|_| cfg.clone())
+    let mut merged = book.clone();
+    let mut eapi_err = None;
+    if !book.id.is_empty() && !book.hash.is_empty() {
+        let active = if cfg.has_auth() || cfg.has_email_password() {
+            ensure_session(cfg).unwrap_or_else(|_| cfg.clone())
+        } else {
+            cfg.clone()
+        };
+        let path = format!("/eapi/book/{}/{}", book.id, book.hash);
+        match get_json(&active, &path) {
+            Ok(val) => {
+                let obj = val.get("book").unwrap_or(&val);
+                if let Some(parsed) = parse_book_obj(obj) {
+                    merged = merged.merge_details(parsed);
+                }
+            }
+            Err(e) => eapi_err = Some(e),
+        }
+        // Fallback: if EAPI returned no description and we have a web href, try
+        // reading the Z-Library book page's description box directly.
+        if merged.description.trim().len() < 40
+            && !merged.href.is_empty()
+            && let Some(desc) = fetch_zlib_page_description(&active, &merged.href)
+        {
+            merged.description = desc;
+        }
+    }
+
+    // Enrich missing Kindle Store fields (synopsis, star ratings, categories,
+    // pages, publication date, ISBN-10/13, subtitle, cover) from Google Books
+    // and Open Library.
+    let needs_enrichment = merged.description.trim().len() < 80
+        || merged.categories.is_empty()
+        || merged.rating_value.is_empty()
+        || merged.pages.is_empty()
+        || merged.published_date.is_empty()
+        || merged.cover.is_empty();
+    if needs_enrichment && !merged.title.trim().is_empty() {
+        if let Some(gb) = enrich_google_books(&merged) {
+            merged = merged.merge_details(gb);
+        }
+        let still_missing = merged.description.trim().len() < 80
+            || merged.categories.is_empty()
+            || merged.rating_value.is_empty()
+            || merged.pages.is_empty()
+            || merged.cover.is_empty();
+        if still_missing && let Some(ol) = enrich_open_library(&merged) {
+            merged = merged.merge_details(ol);
+        }
+    }
+
+    if merged == *book
+        && let Some(err) = eapi_err
+    {
+        return Err(err);
+    }
+    Ok(merged)
+}
+
+fn fetch_zlib_page_description(cfg: &ZLibConfig, href: &str) -> Option<String> {
+    let url = if href.starts_with("https://") || href.starts_with("http://") {
+        href.to_owned()
+    } else if href.starts_with('/') {
+        format!("{}{href}", cfg.normalized_base())
     } else {
-        cfg.clone()
+        return None;
     };
-    let path = format!("/eapi/book/{}/{}", book.id, book.hash);
-    let val = get_json(&active, &path)?;
-    let obj = val.get("book").unwrap_or(&val);
-    let parsed = parse_book_obj(obj).context("Z-Library book details missing book object")?;
-    Ok(book.merge_details(parsed))
+    let headers = auth_headers(cfg);
+    let refs = header_refs(&headers);
+    let client = Client::named(
+        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36",
+        Duration::from_secs(8),
+        Duration::from_secs(15),
+        true,
+    );
+    let ans = client.get_answer(&url, &refs, 1024 * 1024).ok()?;
+    if ans.status >= 400 || looks_like_bot_challenge(&ans.body) {
+        return None;
+    }
+    let html = String::from_utf8_lossy(&ans.body);
+    extract_html_book_description(&html)
+}
+
+fn extract_html_book_description(html: &str) -> Option<String> {
+    // Prefer Z-Library's dedicated #bookDescriptionBox div.
+    for marker in ["id=\"bookDescriptionBox\"", "id='bookDescriptionBox'", "class=\"bookDescriptionBox\""] {
+        if let Some(pos) = html.find(marker) {
+            let after = &html[pos..];
+            if let Some(gt) = after.find('>') {
+                let inner = &after[gt + 1..];
+                if let Some(end) = inner.find("</div>") {
+                    let snippet = inner[..end].trim();
+                    if snippet.len() >= 25 {
+                        return Some(snippet.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    // Fallback: <meta name="description" content="..."> or og:description
+    for needle in ["property=\"og:description\"", "name=\"description\""] {
+        if let Some(pos) = html.find(needle) {
+            let tag_end = html[pos..].find('>').map_or(html.len(), |i| pos + i);
+            let tag = &html[pos..tag_end];
+            if let Some(cpos) = tag.find("content=\"") {
+                let rest = &tag[cpos + 9..];
+                if let Some(end) = rest.find('"') {
+                    let text = rest[..end].trim();
+                    if text.len() >= 40 && !text.to_ascii_lowercase().contains("download books for free") {
+                        return Some(text.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn enrich_google_books(book: &BookItem) -> Option<BookItem> {
+    let client = Client::new(Duration::from_secs(8), Duration::from_secs(14), true);
+    let mut queries = Vec::new();
+    let isbn_key = if !book.isbn13.is_empty() {
+        book.isbn13.as_str()
+    } else if !book.isbn10.is_empty() {
+        book.isbn10.as_str()
+    } else {
+        ""
+    };
+    if !isbn_key.is_empty() {
+        queries.push(format!("isbn:{isbn_key}"));
+    }
+    let clean_title = clean_lookup_title(&book.title);
+    let first_author = primary_author(&book.author);
+    if !clean_title.is_empty() {
+        if !first_author.is_empty() {
+            queries.push(format!("intitle:{clean_title} inauthor:{first_author}"));
+        }
+        queries.push(clean_title.clone());
+    }
+    for q in queries {
+        let Ok(body) = client.get_query(
+            "https://www.googleapis.com/books/v1/volumes",
+            &[("q", q.as_str()), ("maxResults", "5")],
+            2 * 1024 * 1024,
+        ) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_slice::<serde_json::Value>(&body) else { continue };
+        if let Some(found) = parse_google_books_enrichment(&val, &clean_title, &first_author) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+pub fn parse_google_books_enrichment(
+    val: &serde_json::Value,
+    target_title: &str,
+    target_author: &str,
+) -> Option<BookItem> {
+    let items = val.get("items")?.as_array()?;
+    let mut best: Option<(i32, BookItem)> = None;
+    for item in items {
+        let v = item.get("volumeInfo")?;
+        let title = json_string(&v["title"]);
+        if title.is_empty() {
+            continue;
+        }
+        let authors = v
+            .get("authors")
+            .and_then(|a| a.as_array())
+            .map(|arr| arr.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "))
+            .unwrap_or_default();
+        let score = match_score(target_title, target_author, &title, &authors);
+        if score < 1 {
+            continue;
+        }
+        let description = json_string(&v["description"]);
+        let subtitle = json_string(&v["subtitle"]);
+        let publisher = json_string(&v["publisher"]);
+        let published_date = json_string(&v["publishedDate"]);
+        let pages_raw = json_string(&v["pageCount"]);
+        let pages = if pages_raw == "0" { String::new() } else { pages_raw };
+        let categories: Vec<String> = v
+            .get("categories")
+            .and_then(|c| c.as_array())
+            .map(|arr| {
+                arr.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_owned())).filter(|s| !s.is_empty()).collect()
+            })
+            .unwrap_or_default();
+        let mut isbn10 = String::new();
+        let mut isbn13 = String::new();
+        if let Some(ids) = v.get("industryIdentifiers").and_then(|x| x.as_array()) {
+            for id_obj in ids {
+                let kind = json_string(&id_obj["type"]);
+                let ident = json_string(&id_obj["identifier"]);
+                if kind == "ISBN_13" && isbn13.is_empty() {
+                    isbn13 = ident;
+                } else if kind == "ISBN_10" && isbn10.is_empty() {
+                    isbn10 = ident;
+                }
+            }
+        }
+        let rating_value = v
+            .get("averageRating")
+            .and_then(|r| r.as_f64())
+            .filter(|r| *r > 0.0)
+            .map(|r| format!("{r:.1}"))
+            .unwrap_or_default();
+        let rating_count = v.get("ratingsCount").and_then(|c| c.as_u64()).unwrap_or(0) as u32;
+        let cover = v
+            .get("imageLinks")
+            .and_then(|l| {
+                l.get("extraLarge")
+                    .or_else(|| l.get("large"))
+                    .or_else(|| l.get("medium"))
+                    .or_else(|| l.get("thumbnail"))
+                    .or_else(|| l.get("smallThumbnail"))
+            })
+            .and_then(|u| u.as_str())
+            .map(|u| u.replacen("http://", "https://", 1).replace("&edge=curl", ""))
+            .unwrap_or_default();
+        let richness = (if description.len() >= 80 { 4 } else { 0 })
+            + (if !categories.is_empty() { 2 } else { 0 })
+            + (if !rating_value.is_empty() { 2 } else { 0 })
+            + (if !pages.is_empty() { 1 } else { 0 });
+        let total = score * 10 + richness;
+        let candidate = BookItem {
+            subtitle,
+            published_date,
+            cover: usable_cover_url(&cover),
+            description,
+            publisher,
+            pages,
+            categories,
+            isbn10,
+            isbn13,
+            rating_value,
+            rating_count,
+            ..BookItem::default()
+        };
+        if best.as_ref().is_none_or(|(s, _)| total > *s) {
+            best = Some((total, candidate));
+        }
+    }
+    best.map(|(_, b)| b)
+}
+
+fn enrich_open_library(book: &BookItem) -> Option<BookItem> {
+    let client = Client::new(Duration::from_secs(8), Duration::from_secs(14), true);
+    let clean_title = clean_lookup_title(&book.title);
+    let first_author = primary_author(&book.author);
+    let fields = "key,title,author_name,first_publish_year,number_of_pages_median,publisher,isbn,subject,cover_i,ratings_average,ratings_count";
+    let mut query_params: Vec<(&str, &str)> = vec![("limit", "5"), ("fields", fields)];
+    let isbn_q = if !book.isbn13.is_empty() {
+        book.isbn13.as_str()
+    } else if !book.isbn10.is_empty() {
+        book.isbn10.as_str()
+    } else {
+        ""
+    };
+    if !isbn_q.is_empty() {
+        query_params.push(("isbn", isbn_q));
+    } else {
+        query_params.push(("title", clean_title.as_str()));
+        if !first_author.is_empty() {
+            query_params.push(("author", first_author.as_str()));
+        }
+    }
+    let body = client.get_query("https://openlibrary.org/search.json", &query_params, 2 * 1024 * 1024).ok()?;
+    let val: serde_json::Value = serde_json::from_slice(&body).ok()?;
+    let (work_key, mut out) = parse_open_library_doc(&val, &clean_title, &first_author)?;
+    if !work_key.is_empty() {
+        let work_url = format!("https://openlibrary.org{work_key}.json");
+        if let Ok(wbody) = client.get_query(&work_url, &[], 1024 * 1024)
+            && let Ok(wval) = serde_json::from_slice::<serde_json::Value>(&wbody)
+        {
+            if let Some(desc) = extract_open_library_description(&wval) {
+                out.description = desc;
+            }
+            if out.categories.is_empty()
+                && let Some(subs) = wval.get("subjects").and_then(|s| s.as_array())
+            {
+                out.categories = subs
+                    .iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_owned()))
+                    .filter(|s| !s.is_empty() && s.len() <= 36)
+                    .take(6)
+                    .collect();
+            }
+        }
+    }
+    Some(out)
+}
+
+fn extract_open_library_description(wval: &serde_json::Value) -> Option<String> {
+    let raw = match wval.get("description")? {
+        serde_json::Value::String(s) => s.trim().to_owned(),
+        serde_json::Value::Object(map) => map.get("value").and_then(|v| v.as_str()).unwrap_or("").trim().to_owned(),
+        _ => return None,
+    };
+    (!raw.is_empty()).then_some(raw)
+}
+
+pub fn parse_open_library_doc(
+    val: &serde_json::Value,
+    target_title: &str,
+    target_author: &str,
+) -> Option<(String, BookItem)> {
+    let docs = val.get("docs")?.as_array()?;
+    let mut best: Option<(i32, String, BookItem)> = None;
+    for d in docs {
+        let title = json_string(&d["title"]);
+        if title.is_empty() {
+            continue;
+        }
+        let authors = d
+            .get("author_name")
+            .and_then(|a| a.as_array())
+            .map(|arr| arr.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", "))
+            .unwrap_or_default();
+        let score = match_score(target_title, target_author, &title, &authors);
+        if score < 1 {
+            continue;
+        }
+        let work_key = json_string(&d["key"]);
+        let pages_raw = json_string(&d["number_of_pages_median"]);
+        let pages = if pages_raw == "0" { String::new() } else { pages_raw };
+        let year = json_string(&d["first_publish_year"]);
+        let publisher = d
+            .get("publisher")
+            .and_then(|p| p.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_owned();
+        let categories: Vec<String> = d
+            .get("subject")
+            .and_then(|s| s.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_owned()))
+                    .filter(|s| !s.is_empty() && s.len() <= 36)
+                    .take(6)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut isbn10 = String::new();
+        let mut isbn13 = String::new();
+        if let Some(isbns) = d.get("isbn").and_then(|x| x.as_array()) {
+            let joined = isbns.iter().filter_map(|v| v.as_str()).take(12).collect::<Vec<_>>().join(",");
+            let (i13, i10, _) = parse_identifiers(&joined);
+            isbn13 = i13;
+            isbn10 = i10;
+        }
+        let rating_value = d
+            .get("ratings_average")
+            .and_then(|r| r.as_f64())
+            .filter(|r| *r > 0.0)
+            .map(|r| format!("{r:.1}"))
+            .unwrap_or_default();
+        let rating_count = d.get("ratings_count").and_then(|c| c.as_u64()).unwrap_or(0) as u32;
+        let cover = d
+            .get("cover_i")
+            .and_then(|c| c.as_u64())
+            .map(|id| format!("https://covers.openlibrary.org/b/id/{id}-L.jpg"))
+            .unwrap_or_default();
+        let item = BookItem {
+            year,
+            cover,
+            publisher,
+            pages,
+            categories,
+            isbn10,
+            isbn13,
+            rating_value,
+            rating_count,
+            ..BookItem::default()
+        };
+        if best.as_ref().is_none_or(|(s, _, _)| score > *s) {
+            best = Some((score, work_key, item));
+        }
+    }
+    best.map(|(_, k, item)| (k, item))
+}
+
+fn clean_lookup_title(raw: &str) -> String {
+    let mut s = raw.trim();
+    for sep in [" (", " [", " : ", ": "] {
+        if let Some((head, _)) = s.split_once(sep)
+            && head.trim().len() >= 3
+        {
+            s = head.trim();
+        }
+    }
+    s.to_owned()
+}
+
+fn primary_author(raw: &str) -> String {
+    raw.split([',', ';', '&']).next().unwrap_or("").trim().to_owned()
+}
+
+fn match_score(target_title: &str, target_author: &str, cand_title: &str, cand_authors: &str) -> i32 {
+    let fold = |s: &str| -> String {
+        s.chars()
+            .map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { ' ' })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let tt = fold(target_title);
+    let ct = fold(cand_title);
+    if tt.is_empty() || ct.is_empty() {
+        return 0;
+    }
+    let mut score = 0;
+    if tt == ct {
+        score += 4;
+    } else if ct.contains(&tt) || tt.contains(&ct) {
+        score += 3;
+    } else {
+        let tw: Vec<&str> = tt.split_whitespace().filter(|w| w.len() >= 3).collect();
+        if !tw.is_empty() {
+            let hits = tw.iter().filter(|w| ct.contains(**w)).count();
+            if hits * 2 >= tw.len() {
+                score += 1;
+            }
+        }
+    }
+    if score == 0 {
+        return 0;
+    }
+    let ta = fold(target_author);
+    let ca = fold(cand_authors);
+    if !ta.is_empty()
+        && !ca.is_empty()
+        && let Some(last) = ta.split_whitespace().last()
+        && last.len() >= 3
+        && ca.contains(last)
+    {
+        score += 3;
+    }
+    score
 }
 
 /// Fetches and scales a book cover image for the detail card.
@@ -547,7 +1018,8 @@ pub fn download(cfg: &ZLibConfig, book: &BookItem, dir: &Path) -> Result<PathBuf
     std::fs::create_dir_all(dir)?;
     let to = dir.join(sources::safe_file_name(&book.title, &book.author, ext));
     ensure!(!to.exists(), "already on this device");
-    let download_client = Client::named("ZLibrary/1.11.4 (Android)", Duration::from_secs(20), Duration::from_secs(600), false);
+    let download_client =
+        Client::named("ZLibrary/1.11.4 (Android)", Duration::from_secs(20), Duration::from_secs(600), false);
     let ans = download_client.get_headers_follow(link, &[], BOOK_LIMIT).map_err(|e| anyhow!("{e}"))?;
     ensure!(ans.status < 400 && !ans.body.is_empty(), "download failed (HTTP {})", ans.status);
     if ext.eq_ignore_ascii_case("epub") {
@@ -583,16 +1055,92 @@ fn usable_cover_url(raw: &str) -> String {
     trimmed.to_owned()
 }
 
+fn valid_score(s: &str) -> bool {
+    !s.is_empty() && s != "0" && s != "0.0" && s != "0.00"
+}
+
 fn format_rating(b: &serde_json::Value) -> String {
     let interest = json_string(&b["interestScore"]);
     let quality = json_string(&b["qualityScore"]);
-    let valid = |s: &str| !s.is_empty() && s != "0" && s != "0.0" && s != "0.00";
-    match (valid(&interest), valid(&quality)) {
+    match (valid_score(&interest), valid_score(&quality)) {
         (true, true) => format!("{interest} / {quality}"),
         (true, false) => format!("{interest} / 5.0"),
         (false, true) => format!("{quality} / 5.0"),
         (false, false) => String::new(),
     }
+}
+
+/// Splits Z-Library's comma-separated `identifier` field into `(isbn13, isbn10, asin)`.
+pub fn parse_identifiers(raw: &str) -> (String, String, String) {
+    let mut isbn13 = String::new();
+    let mut isbn10 = String::new();
+    let mut asin = String::new();
+    for part in raw.split([',', ';', ' ']) {
+        let token = part.trim().trim_matches(|c: char| c == '"' || c == '\'');
+        if token.is_empty() {
+            continue;
+        }
+        let cleaned: String = token.chars().filter(|c| *c != '-').collect();
+        if cleaned.len() == 13
+            && cleaned.chars().all(|c| c.is_ascii_digit())
+            && (cleaned.starts_with("978") || cleaned.starts_with("979"))
+        {
+            if isbn13.is_empty() {
+                isbn13 = cleaned;
+            }
+        } else if cleaned.len() == 10
+            && cleaned[..9].chars().all(|c| c.is_ascii_digit())
+            && cleaned.as_bytes()[9].is_ascii_digit()
+            || (cleaned.len() == 10
+                && cleaned[..9].chars().all(|c| c.is_ascii_digit())
+                && matches!(cleaned.as_bytes()[9], b'X' | b'x'))
+        {
+            if isbn10.is_empty() {
+                isbn10 = cleaned.to_ascii_uppercase();
+            }
+        } else if cleaned.len() == 10
+            && cleaned.starts_with('B')
+            && cleaned.chars().all(|c| c.is_ascii_alphanumeric())
+            && asin.is_empty()
+        {
+            asin = cleaned.to_ascii_uppercase();
+        }
+    }
+    (isbn13, isbn10, asin)
+}
+
+fn parse_categories(b: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push_one = |s: &str| {
+        for piece in s.split(['/', '>', '—', ',']) {
+            let trimmed = piece.trim();
+            if !trimmed.is_empty() && !out.iter().any(|c: &String| c.eq_ignore_ascii_case(trimmed)) {
+                out.push(trimmed.to_owned());
+            }
+        }
+    };
+    for key in ["categories", "categories_list", "category", "genres", "subjects"] {
+        match b.get(key) {
+            Some(serde_json::Value::String(s)) => push_one(s),
+            Some(serde_json::Value::Array(arr)) => {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        push_one(s);
+                    } else if let Some(name) = item.get("name").or_else(|| item.get("title")).and_then(|v| v.as_str()) {
+                        push_one(name);
+                    }
+                }
+            }
+            Some(serde_json::Value::Object(map)) => {
+                if let Some(name) = map.get("name").or_else(|| map.get("title")).and_then(|v| v.as_str()) {
+                    push_one(name);
+                }
+            }
+            _ => {}
+        }
+    }
+    out.truncate(8);
+    out
 }
 
 pub fn parse_book_obj(b: &serde_json::Value) -> Option<BookItem> {
@@ -606,35 +1154,68 @@ pub fn parse_book_obj(b: &serde_json::Value) -> Option<BookItem> {
     let pages = if pages_raw == "0" { String::new() } else { pages_raw };
     let year_raw = json_string(&b["year"]);
     let year = if year_raw == "0" { String::new() } else { year_raw };
-    let isbn = {
+    let ident_raw = {
         let ident = json_string(&b["identifier"]);
         if !ident.is_empty() { ident } else { json_string(&b["isbn"]) }
     };
+    let (mut isbn13, mut isbn10, asin) = parse_identifiers(&ident_raw);
+    let explicit_13 = json_string(&b["isbn13"]);
+    if !explicit_13.is_empty() && isbn13.is_empty() {
+        isbn13 = explicit_13;
+    }
+    let explicit_10 = json_string(&b["isbn10"]);
+    if !explicit_10.is_empty() && isbn10.is_empty() {
+        isbn10 = explicit_10;
+    }
+    let isbn = if !isbn13.is_empty() {
+        isbn13.clone()
+    } else if !isbn10.is_empty() {
+        isbn10.clone()
+    } else {
+        ident_raw
+    };
+    let description = first_json_str(b, &["description", "synopsis", "annotation", "summary"]);
+    let interest_raw = json_string(&b["interestScore"]);
+    let quality_raw = json_string(&b["qualityScore"]);
+    let interest_score = if valid_score(&interest_raw) { interest_raw } else { String::new() };
+    let quality_score = if valid_score(&quality_raw) { quality_raw } else { String::new() };
+    let volume_raw = json_string(&b["volume"]);
+    let volume = if volume_raw == "0" { String::new() } else { volume_raw };
     Some(BookItem {
         id,
         hash,
         title,
+        subtitle: json_string(&b["subtitle"]),
         author: json_string(&b["author"]),
         extension: json_string(&b["extension"]).to_lowercase(),
         filesize: json_string(&b["filesizeString"]),
         year,
+        published_date: String::new(),
         language: json_string(&b["language"]),
         cover: usable_cover_url(&json_string(&b["cover"])),
-        description: json_string(&b["description"]),
+        description,
         publisher: json_string(&b["publisher"]),
         pages,
         series: json_string(&b["series"]),
+        edition: json_string(&b["edition"]),
+        volume,
+        categories: parse_categories(b),
         isbn,
+        isbn10,
+        isbn13,
+        asin,
         rating: format_rating(b),
+        rating_value: String::new(),
+        rating_count: 0,
+        interest_score,
+        quality_score,
+        href: json_string(&b["href"]),
+        md5: json_string(&b["md5"]),
     })
 }
 
 pub fn parse_books(val: &serde_json::Value) -> Vec<BookItem> {
-    let arr = val
-        .get("books")
-        .or_else(|| val.get("list"))
-        .or_else(|| val.get("results"))
-        .and_then(|v| v.as_array());
+    let arr = val.get("books").or_else(|| val.get("list")).or_else(|| val.get("results")).and_then(|v| v.as_array());
     let Some(arr) = arr else { return Vec::new() };
     arr.iter().filter_map(parse_book_obj).collect()
 }
@@ -692,7 +1273,8 @@ fn parse_imported_credentials(raw: &str) -> Option<ZLibConfig> {
         let email = first_json_str(obj, &["zlibrary_username", "email", "zlibrary_email"]);
         let password = first_json_str(obj, &["zlibrary_password", "password"]);
         if (!uid.is_empty() && !key.is_empty()) || (!email.is_empty() && !password.is_empty()) {
-            let domain = first_json_str(obj, &["zlibrary_base_url", "baseUrl", "base_url", "domain", "endpoint", "mirror"]);
+            let domain =
+                first_json_str(obj, &["zlibrary_base_url", "baseUrl", "base_url", "domain", "endpoint", "mirror"]);
             return Some(ZLibConfig {
                 base_url: if domain.is_empty() { DEFAULT_DOMAINS[0].to_owned() } else { normalize_base_url(&domain) },
                 remix_userid: uid,
@@ -913,5 +1495,64 @@ mod tests {
         .unwrap();
         let parsed = parse_book_obj(&placeholder_json).unwrap();
         assert!(parsed.cover.is_empty());
+    }
+
+    #[test]
+    fn enriches_sparse_zlib_book_with_store_metadata_and_identifiers() {
+        assert_eq!(
+            parse_identifiers("978-0441172719, 0441172717, B00B7NPRY8"),
+            ("9780441172719".into(), "0441172717".into(), "B00B7NPRY8".into())
+        );
+
+        let sparse = BookItem {
+            id: "101".into(),
+            hash: "abc".into(),
+            title: "Dune".into(),
+            author: "Frank Herbert".into(),
+            extension: "epub".into(),
+            filesize: "1.4 MB".into(),
+            ..BookItem::default()
+        };
+        let gb_json: serde_json::Value = serde_json::from_str(
+            r#"{
+                "items": [{
+                    "volumeInfo": {
+                        "title": "Dune",
+                        "subtitle": "Book One of the Dune Chronicles",
+                        "authors": ["Frank Herbert"],
+                        "publisher": "Ace Books",
+                        "publishedDate": "1965-08-01",
+                        "description": "Set on the desert planet Arrakis, Dune is the story of the boy Paul Atreides, heir to a noble family tasked with ruling an inhospitable world.",
+                        "pageCount": 688,
+                        "categories": ["Fiction / Science Fiction / Space Opera"],
+                        "averageRating": 4.5,
+                        "ratingsCount": 3210,
+                        "industryIdentifiers": [
+                            {"type": "ISBN_13", "identifier": "9780441172719"},
+                            {"type": "ISBN_10", "identifier": "0441172717"}
+                        ],
+                        "imageLinks": {"thumbnail": "http://books.google.com/cover.jpg&edge=curl"}
+                    }
+                }]
+            }"#,
+        )
+        .unwrap();
+        let gb = parse_google_books_enrichment(&gb_json, "Dune", "Frank Herbert").unwrap();
+        let merged = sparse.merge_details(gb);
+        assert_eq!(merged.subtitle, "Book One of the Dune Chronicles");
+        assert!(merged.description.contains("Arrakis"));
+        assert_eq!(merged.pages, "688");
+        assert_eq!(merged.published_date, "1965-08-01");
+        assert_eq!(merged.isbn13, "9780441172719");
+        assert_eq!(merged.isbn10, "0441172717");
+        assert_eq!(merged.rating_value, "4.5");
+        assert_eq!(merged.rating_count, 3210);
+        assert_eq!(merged.cover, "https://books.google.com/cover.jpg");
+
+        let html = r#"<html><body><div id="bookDescriptionBox">A sweeping science fiction epic of desert politics.</div></body></html>"#;
+        assert_eq!(
+            extract_html_book_description(html).as_deref(),
+            Some("A sweeping science fiction epic of desert politics.")
+        );
     }
 }

@@ -2,9 +2,9 @@
 
 **One reading app for jailbroken Kindles.** It combines [ZenOS](https://github.com/xZenLabs/zen-os)'s
 Home, tabs and pull-down menu with [Verso](https://github.com/ShaderCompilation/Verso)'s
-fast Rust reader, native Rust ports of eight essential plugins (**Z-Library**, **Anna's Archive**,
-**Kindle Virtual Library**, **Bookends**, **Customisable Sleep Screen**, **X-Ray**, **FileSync**,
-and **Rakuyomi** manga), and on-demand support for your remaining
+fast Rust reader, native Rust ports of ten essential plugins (**Z-Library**, **Anna's Archive**,
+**BookBasket (IRCHighway)**, **Kindle Virtual Library**, **Bookends**, **Customisable Sleep Screen**,
+**X-Ray**, **FileSync**, **Rakuyomi** manga, and **FloatDict**), and on-demand support for your remaining
 [KOReader](https://github.com/koreader/koreader) plugins — all without switching apps. KOReader is
 only started when you open a non-ported plugin or one of its own lists.
 
@@ -104,8 +104,8 @@ Swipe up or tap the arrow to close it.
 | **2. Launcher** (dots) | The buttons and folders you choose, pinned plugins, the last books read |
 | **3. Files** (cabinet) | Library view (folders, all books, authors, series, genres, status, languages, collections, history, **Kindle Library**), **Formats to show**, rescan, library folders, covers, **FileSync (wireless file manager)**, send books over Wi-Fi, browse files |
 | **4. Settings** (gear) | Frontlight, Night mode, **Wi-Fi networks**, Network, Screen, Taps and gestures, Navigation, Document, Language, Device |
-| **5. Tools** (crossed tools) | **X-Ray**, **Bookends**, **Custom sleep screen**, *Browse and install plugins*, your other plugins, More tools |
-| **6. Search** (magnifier) | Search in this book, file search, find books online, **Z-Library**, **Anna's Archive**, **Manga (Rakuyomi)**, My catalogs, dictionary, vocabulary builder, Wikipedia, calibre search, OPDS catalogs |
+| **5. Tools** (crossed tools) | **BookBasket (IRCHighway)**, **X-Ray**, **Bookends**, **Custom sleep screen**, *Browse and install plugins*, your other plugins, More tools |
+| **6. Search** (magnifier) | Search in this book, file search, find books online, **Z-Library**, **Anna's Archive**, **IRCHighway (BookBasket)**, **Manga (Rakuyomi)**, My catalogs, dictionary, vocabulary builder, Wikipedia, calibre search, OPDS catalogs |
 | **7. Main menu** (three lines) | History, Open last document, Favorites, Collections, Bookmark browser, **Update**, Help, Exit |
 | **8. Settings** (ring) | Opens the settings window: Home, Library, Reader, Interface, General, Extras, KOReader, About, with search |
 | **9. Home** (house) | Back to Home from anywhere, closing the open book |
@@ -178,25 +178,26 @@ is never changed.
   system, jailbreak and KOReader folders.
 - **A page browser** with small pictures of the pages.
 - **All highlights in one place:** main menu → *Bookmark browser*.
-- **Find books online:** native **Z-Library**, **Anna's Archive**, **Rakuyomi (Manga)**,
-  Project Gutenberg, the Internet Archive's free books and your own OPDS catalogues.
-- **Built-in native modules** (nine KOReader plugins ported natively to Rust) including **FloatDict** (four popup styles, cascade breadcrumbs, multi-dictionary navigation, configurable action buttons, Small Selection Menu, Smart Highlight, and Word Review & Flashcards).
+- **Find books online:** native **Z-Library**, **Anna's Archive**, **BookBasket (IRCHighway)**,
+  **Rakuyomi (Manga)**, Project Gutenberg, the Internet Archive's free books and your own OPDS catalogues.
+- **Built-in native modules** (ten KOReader plugins ported natively to Rust) including **BookBasket (IRCHighway)** (`#ebooks` TLS + DCC search, provider filtering, reading basket, and batch EPUB downloads) and **FloatDict** (four popup styles, cascade breadcrumbs, multi-dictionary navigation, configurable action buttons, Small Selection Menu, Smart Highlight, and Word Review & Flashcards).
 - **Launcher book covers:** optionally display cover thumbnails for **Books read last** in both the top-drawer Launcher and the full-screen Launcher tab (*Settings* → *Interface* → *Launcher* → *Book covers*).
 - **One-tap backup** of settings, positions, highlights and plugin data.
 - **Updates on the Kindle,** with an automatic way back if a new version does not start.
 
 ## Built-in native modules
 
-Nine commonly used KOReader plugins are built natively in Rust inside ZenVerso so they run
+Ten commonly used KOReader plugins are built natively in Rust inside ZenVerso so they run
 directly inside the app's UI, reader, and sleep lifecycle without starting KOReader. Duplicate
-KOReader Lua entries for all nine are hidden automatically from the Top Drawer, installed plugin
+KOReader Lua entries for all ten are hidden automatically from the Top Drawer, installed plugin
 list, GitHub plugin browser, and shortcut pickers, and any saved ZenOS shortcuts redirect straight
 to the native screen.
 
 | Module | Where to open | Highlights |
 | --- | --- | --- |
-| **Z-Library** | *Search* → **Z-Library**, or *Find books online* → **Z-Library** tab | Native `/eapi/` client with configurable and auto-discovered base URL, email/password or `remix_userid`/`remix_userkey` login (auto-importing existing credentials read-only from `zenverso/data/koreader/`), Search with language & format filters, Most Popular, Recommended, My Books (Favorites & Booklists), full book detail card before download, and background downloads into `Books/`. |
+| **Z-Library** | *Search* → **Z-Library**, or *Find books online* → **Z-Library** tab | Native `/eapi/` client with configurable and auto-discovered base URL, email/password or `remix_userid`/`remix_userkey` login (auto-importing existing credentials read-only from `zenverso/data/koreader/`), Search with language & format filters, Most Popular, Recommended, My Books (Favorites & Booklists), full **Kindle Store-style book detail page** (cover, subtitle, series, star rating & count, full synopsis, genres, publisher, ISBN-13/10, ASIN, pages, Z-Library scores — automatically enriched from Z-Library, Google Books, and Open Library), and background downloads into `Books/`. |
 | **Anna's Archive** | *Search* → **Anna's Archive**, or *Find books online* → **Anna's** tab | Mirror-rotating scraper with configurable mirrors and automatic fallback, language/format/sort filters, `/md5/` download resolver, optional supporter API key for fast downloads, and background downloads into `Books/`. |
+| **BookBasket (IRCHighway)** | *Search* → **IRCHighway (BookBasket)**, *Tools* → **BookBasket (IRCHighway)**, *Find books online* → **IRC** tab, or the *IRCHighway* tab | Full native Rust port of `bookbasket-koreader`: connects to `irc.irchighway.net:6697` `#ebooks` over strict CA or SPKI-pinned TLS (with first-time TLS-only server key inspection), public-IPv4-checked DCC SEND receiver, `parseLineV2` ZIP/TXT catalogue parser, provider filtering (`All` / `Selected` + `#ebooks` refresh), last-search cache, reading basket with single/multi-select (up to 30) and sequential batch downloads, EPUB unwrapping & structural validation, clean `Title - Author.epub` rename plans, verified moves to `Books/`, and download history. |
 | **Kindle Virtual Library** | *Files* → *Library view* → **Kindle Library** (or the *Kindle Library* tab) | Pure-Rust read-only SQLite 3 + WAL reader for `/var/local/cc.db` showing native Kindle titles, authors, covers, and reading progress. Tap any book to *Move to Books* (converting KFX/DRM into verified EPUBs or copying DRM-free books straight into your main `Books/` library) or open directly in Verso's reader. Manage cache in *Settings* → *Library* → *Kindle Library cache*. |
 | **Bookends** | *Tools* → **Bookends**, or *Settings* → *Reader* → **Bookends** | Configurable top and bottom reader status lines supporting tokens, inline `[icon=name]` icons, odd/even page filters, and per-line progress bars drawn directly in Verso's reader render pass. |
 | **Customisable Sleep Screen** | *Tools* → **Custom sleep screen**, or *Settings* → *Interface* → **Custom sleep screen** | Renders full-screen **Pokédex (All 1,025 Pokémon, Gen I–IX)** 16-level greyscale PW5 plates (~37 MB zip downloaded directly over Wi-Fi, with region filter and Random / In order cycling), **custom image folders** discovered from `/mnt/us`, or configurable book cover/stats/progress/clock/battery overlays directly when ZenVerso suspends. |
@@ -207,7 +208,7 @@ to the native screen.
 
 ## Plugins
 
-- **Built-in native ports:** Z-Library, Anna's Archive, Kindle Virtual Library, Bookends,
+- **Built-in native ports:** Z-Library, Anna's Archive, BookBasket (IRCHighway), Kindle Virtual Library, Bookends,
   Customisable Sleep Screen, X-Ray, FileSync, Rakuyomi and FloatDict run natively in Rust without
   launching KOReader. Their old KOReader Lua entries are hidden automatically so you never
   see two copies of the same plugin, and any saved ZenOS shortcuts redirect straight to the
