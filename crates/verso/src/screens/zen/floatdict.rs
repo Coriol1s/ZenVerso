@@ -28,7 +28,9 @@ use crate::ui::{
     gesture::{Direction, Gesture},
     theme::{INK, INK_FILL, INK2, INK3, LINE, PAPER, Theme},
     widget::{DrawCx, Press, PressEvent},
-    widgets::{Button, ButtonKind, IconButton, Keyboard, KeyboardLayout, List, ListEvent, Pager, PagerEvent, Row, TextField},
+    widgets::{
+        Button, ButtonKind, IconButton, Keyboard, KeyboardLayout, List, ListEvent, Pager, PagerEvent, Row, TextField,
+    },
 };
 use crate::zen::floatdict::{
     CASCADE_MAX_DEPTH, FloatAction, FloatDictConfig, LookupHistory, PopupPosition, PopupStyle, SmallAction,
@@ -261,6 +263,14 @@ impl FloatDictCard {
         &self.query
     }
 
+    /// Units of the book's selection matched by the currently shown dictionary.
+    pub fn book_units(&self) -> Option<std::ops::Range<usize>> {
+        if self.tabs.current() != Tab::Dictionary {
+            return None;
+        }
+        self.matches.iter().find(|m| Some(&m.dictionary) == self.selected.as_ref()).and_then(|m| m.units.clone())
+    }
+
     pub fn resolved_headword(&self) -> String {
         if let State::Definition { entries, .. } = &self.state
             && let Some(first) = entries.first()
@@ -285,7 +295,12 @@ impl FloatDictCard {
         let area = if self.footer_rect.h > 0 {
             self.footer_rect
         } else {
-            Rect::new(self.card_rect.x + t.mm(3.0), self.card_rect.bottom() - t.mm(11.0), self.card_rect.w - t.mm(6.0), t.mm(9.0))
+            Rect::new(
+                self.card_rect.x + t.mm(3.0),
+                self.card_rect.bottom() - t.mm(11.0),
+                self.card_rect.w - t.mm(6.0),
+                t.mm(9.0),
+            )
         };
         picker.place(t, area);
         self.style_picker = Some(picker);
@@ -394,29 +409,28 @@ impl FloatDictCard {
 
         let mut y = inner.y;
 
-        // 1. Cascade breadcrumb strip (when depth >= 1).
-        self.crumbs.clear();
+        // 1. Cascade breadcrumb strip (when depth >= 1). Do NOT clear `self.crumbs`
+        // here; `draw()` rebuilds clickable crumb rects when `crumb_rect.h > 0`,
+        // so taps never race with `place()`.
         if !self.history.is_empty() {
             let crumb_h = t.mm(5.6);
             self.crumb_rect = Rect::new(inner.x, y, inner.w, crumb_h);
             y = self.crumb_rect.bottom() + t.mm(1.0);
         } else {
+            self.crumbs.clear();
             self.crumb_rect = Rect::default();
         }
 
         // Visible actions (filtering XRay if book has no X-Ray cache).
-        let actions: Vec<FloatAction> = self
-            .config
-            .visible_actions()
-            .into_iter()
-            .filter(|a| *a != FloatAction::XRay || self.has_xray)
-            .collect();
+        let actions: Vec<FloatAction> =
+            self.config.visible_actions().into_iter().filter(|a| *a != FloatAction::XRay || self.has_xray).collect();
 
         // 2. Header row (headword, close button at >=85% or always compact, and header buttons in KoboCompact).
-        let show_close = self.config.needs_fullscreen_close() || matches!(style, PopupStyle::Classic | PopupStyle::Kindle);
+        let show_close =
+            self.config.needs_fullscreen_close() || matches!(style, PopupStyle::Classic | PopupStyle::Kindle);
         let close_side = if show_close { t.mm(8.0) } else { 0 };
         let header_h = if style == PopupStyle::Kindle {
-            t.mm((f32::from(self.config.kindle_top_bar_h) * 0.22).clamp(6.5, 16.0))
+            t.mm((f32::from(self.config.kindle_top_bar_h) * 0.17).clamp(6.5, 11.0))
         } else if style == PopupStyle::KoboCompact {
             t.mm(9.0)
         } else {
@@ -444,28 +458,36 @@ impl FloatDictCard {
             y += t.mm(1.2);
         }
 
-        // 4. Footer actions (or header actions in KoboCompact).
+        // 4. Footer actions (or header actions in KoboCompact), preserving any
+        // active `Press` state on existing action slots so taps/long-presses work!
         let mut bottom = inner.bottom();
-        self.action_slots.clear();
+        let prev_slots = std::mem::take(&mut self.action_slots);
+        let take_press =
+            |act: FloatAction| prev_slots.iter().find(|s| s.action == act).map(|s| s.press).unwrap_or_default();
         if style == PopupStyle::KoboCompact {
             self.footer_rect = Rect::default();
             if !actions.is_empty() {
-                let btn_w = t.mm(7.8);
-                let gap = t.mm(1.0);
-                let max_btns = ((inner.w * 58 / 100) / (btn_w + gap)).max(1) as usize;
-                let shown: Vec<FloatAction> = actions.into_iter().take(max_btns).collect();
-                let total_w = shown.len() as i32 * btn_w + (shown.len().saturating_sub(1) as i32) * gap;
                 let right_edge = if show_close { self.close_btn.rect().x - t.mm(1.0) } else { inner.right() };
-                let mut bx = (right_edge - total_w).max(inner.x + inner.w / 3);
+                let head_min = (inner.w * 28 / 100).max(t.mm(20.0));
+                let avail_w = (right_edge - (inner.x + head_min)).max(t.mm(12.0));
+                let n = actions.len() as i32;
+                let gap = if n > 5 { t.mm(0.6) } else { t.mm(1.0) };
+                let max_btn = t.mm(7.8);
+                let min_btn = t.mm(5.4);
+                let fit_w = ((avail_w - (n - 1) * gap) / n).clamp(min_btn, max_btn);
+                let max_btns = ((avail_w + gap) / (fit_w + gap)).max(1) as usize;
+                let shown: Vec<FloatAction> = actions.into_iter().take(max_btns).collect();
+                let total_w = shown.len() as i32 * fit_w + (shown.len().saturating_sub(1) as i32) * gap;
+                let mut bx = (right_edge - total_w).max(inner.x + head_min);
                 for a in shown {
-                    let r = Rect::new(bx, self.header_rect.y, btn_w, self.header_rect.h);
-                    self.action_slots.push(ActionSlot { action: a, rect: r, press: Press::default() });
-                    bx += btn_w + gap;
+                    let r = Rect::new(bx, self.header_rect.y, fit_w, self.header_rect.h);
+                    self.action_slots.push(ActionSlot { action: a, rect: r, press: take_press(a) });
+                    bx += fit_w + gap;
                 }
             }
         } else if !actions.is_empty() {
             let foot_h = if style == PopupStyle::Kindle {
-                t.mm((f32::from(self.config.kindle_bottom_bar_h) * 0.22).clamp(7.0, 16.0))
+                t.mm((f32::from(self.config.kindle_bottom_bar_h) * 0.17).clamp(7.0, 11.0))
             } else if style == PopupStyle::Kobo {
                 t.mm(8.0)
             } else {
@@ -483,7 +505,7 @@ impl FloatDictCard {
                         break;
                     }
                     let r = Rect::new(bx, self.footer_rect.y, btn_w, self.footer_rect.h);
-                    self.action_slots.push(ActionSlot { action: a, rect: r, press: Press::default() });
+                    self.action_slots.push(ActionSlot { action: a, rect: r, press: take_press(a) });
                     bx += btn_w + gap;
                 }
             } else {
@@ -493,7 +515,7 @@ impl FloatDictCard {
                     let x = self.footer_rect.x + i as i32 * slot_w;
                     let w = if i + 1 == n as usize { self.footer_rect.right() - x } else { slot_w };
                     let r = Rect::new(x, self.footer_rect.y, w, self.footer_rect.h);
-                    self.action_slots.push(ActionSlot { action: a, rect: r, press: Press::default() });
+                    self.action_slots.push(ActionSlot { action: a, rect: r, press: take_press(a) });
                 }
             }
         } else {
@@ -529,11 +551,7 @@ impl FloatDictCard {
         let pager_h = t.mm(6.4);
         let pager_rect = Rect::new(inner.x, bottom - pager_h, inner.w, pager_h);
         self.pager.place(pager_rect, t);
-        let body_bottom = if self.paged && self.modal == ModalView::None {
-            pager_rect.y - t.mm(0.8)
-        } else {
-            bottom
-        };
+        let body_bottom = if self.paged && self.modal == ModalView::None { pager_rect.y - t.mm(0.8) } else { bottom };
         self.body_rect = Rect::new(inner.x, y, inner.w, (body_bottom - y).max(1));
 
         if matches!(self.modal, ModalView::DictPicker | ModalView::HistoryList) {
@@ -545,32 +563,38 @@ impl FloatDictCard {
         }
 
         // Paired small selection menu on the opposite side of the selected word.
+        // Never reconstruct it while it is already placed (doing so wipes its
+        // active `Press` / `StylePicker` state!).
         if self.config.paired_small_menu_allowed()
             && self.modal == ModalView::None
             && !self.keyboard.visible
             && self.history.is_empty()
             && let Some(word_r) = self.word_rect
         {
-            let menu_above = !place_top;
-            let menu = FloatActionMenu::placed_avoiding(
-                t,
-                self.screen,
-                word_r,
-                self.card_rect,
-                menu_above,
-                &self.config.small_menu_buttons,
-                self.config.border_thickness,
-                self.config.border_gray(),
-                self.has_xray,
-            );
-            self.small_menu = menu;
+            if self.small_menu.is_none() {
+                let menu_above = !place_top;
+                self.small_menu = FloatActionMenu::placed_avoiding(
+                    t,
+                    self.screen,
+                    word_r,
+                    self.card_rect,
+                    menu_above,
+                    &self.config.small_menu_buttons,
+                    self.config.border_thickness,
+                    self.config.border_gray(),
+                    self.has_xray,
+                );
+            }
         } else {
             self.small_menu = None;
         }
     }
 
     fn prose_theme(&self, t: &Theme) -> Theme {
-        t.with_dictionary_size(i32::from(self.config.font_size_pt))
+        let want = i32::from(self.config.font_size_pt).clamp(6, 18);
+        let fits = |pt: &i32| t.with_dictionary_size(*pt).dictionary_headword.line_height() <= self.body_rect.h as f32;
+        let pt = (6..=want).rev().find(fits).unwrap_or(6);
+        t.with_dictionary_size(pt)
     }
 
     fn status_text(&self) -> String {
@@ -613,11 +637,8 @@ impl FloatDictCard {
                 changed = true;
             }
         }
-        let mut reply = if wait {
-            self.worker.receive_wait(std::time::Duration::from_millis(80))
-        } else {
-            self.worker.receive()
-        };
+        let mut reply =
+            if wait { self.worker.receive_wait(std::time::Duration::from_millis(80)) } else { self.worker.receive() };
         while let Some(r) = reply {
             self.apply_reply(r);
             changed = true;
@@ -644,9 +665,7 @@ impl FloatDictCard {
             self.state = state;
             self.pending = false;
             self.pages = None;
-            if self.config.auto_save_lookups
-                && matches!(self.state, State::Definition { .. })
-                && !self.query.is_empty()
+            if self.config.auto_save_lookups && matches!(self.state, State::Definition { .. }) && !self.query.is_empty()
             {
                 let mut wr = crate::zen::word_review::WordReviewStore::load(&self.store);
                 let hw = self.resolved_headword();
@@ -751,11 +770,7 @@ impl FloatDictCard {
         if self.matches.len() <= 1 {
             return false;
         }
-        let cur = self
-            .matches
-            .iter()
-            .position(|m| Some(&m.dictionary) == self.selected.as_ref())
-            .unwrap_or(0) as isize;
+        let cur = self.matches.iter().position(|m| Some(&m.dictionary) == self.selected.as_ref()).unwrap_or(0) as isize;
         let next = (cur + delta).rem_euclid(self.matches.len() as isize) as usize;
         self.switch_dict(next);
         true
@@ -828,10 +843,8 @@ impl FloatDictCard {
         }
         if let Some(pages) = &self.pages {
             for (page_idx, page) in pages.pages().iter().enumerate() {
-                let hit = page
-                    .paragraphs
-                    .iter()
-                    .any(|pp| pages.piece(pp.paragraph).text.to_lowercase().contains(&needle));
+                let hit =
+                    page.paragraphs.iter().any(|pp| pages.piece(pp.paragraph).text.to_lowercase().contains(&needle));
                 if hit {
                     self.pager.set(page_idx, pages.pages().len());
                     self.banner = Some(format!("Found \"{needle}\" on page {}", page_idx + 1));
@@ -856,15 +869,14 @@ impl FloatDictCard {
         let mut blocks: Vec<StyledBlock> = if self.tabs.current() == Tab::Dictionary {
             let mut b = dictionary_content(&self.state, self.pending, false, &[], false, &prose, self.l10n);
             if self.config.style == PopupStyle::Kindle {
-                // Kindle style italicizes definition body lines cleanly via SpanStyle::ITALIC.
+                // Kindle style italicizes definition body lines cleanly while
+                // preserving Sorted + Disjoint + Nonempty StyledSpan invariants.
                 for blk in &mut b {
                     if let StyledBlock::Paragraph(p) = blk
                         && !p.inert
+                        && !p.text.is_empty()
                     {
-                        p.spans.push(crate::gfx::StyledSpan {
-                            bytes: 0..p.text.len(),
-                            style: crate::gfx::SpanStyle::ITALIC,
-                        });
+                        p.spans = italicize_spans(p.text.len(), std::mem::take(&mut p.spans));
                     }
                 }
             }
@@ -876,17 +888,36 @@ impl FloatDictCard {
             blocks.insert(0, plain_block(note.clone(), t.small.gray(INK2), true));
         }
         let target = self.restore_page.take().unwrap_or(0);
-        if let Ok(mut paginated) = StyledPagination::new(blocks, self.body_rect.w, self.body_rect.h) {
+        let paginated_res = StyledPagination::new(blocks.clone(), self.body_rect.w, self.body_rect.h).or_else(|_| {
+            // Defensive fallback: strip inline spans so malformed dictionary markup can never leave the card blank.
+            let plain: Vec<StyledBlock> = blocks
+                .into_iter()
+                .map(|blk| match blk {
+                    StyledBlock::Paragraph(mut p) => {
+                        p.spans.clear();
+                        StyledBlock::Paragraph(p)
+                    }
+                    other => other,
+                })
+                .collect();
+            StyledPagination::new(plain, self.body_rect.w.max(1), self.body_rect.h.max(1))
+        });
+        if let Ok(mut paginated) = paginated_res {
             if cx.text.paginate_styled_until(&mut paginated, target + 1).is_err() {
                 return;
             }
             let total = paginated.pages().len().max(1);
             let now_paged = total > 1 || !paginated.is_complete();
             if now_paged != self.paged {
+                let prev_paged = self.paged;
                 self.paged = now_paged;
                 self.place(t);
                 if paginated.repage(self.body_rect.h).is_ok() {
                     let _ = cx.text.paginate_styled_until(&mut paginated, target + 1);
+                } else {
+                    // Revert to unpaged height rather than keeping a mismatched pagination.
+                    self.paged = prev_paged;
+                    self.place(t);
                 }
             }
             let final_total = paginated.pages().len().max(1);
@@ -962,9 +993,19 @@ impl FloatDictCard {
             if self.dropped_older {
                 let ell = "…";
                 let ew = cx.text.width(ell, t.caption).ceil() as i32 + 2;
-                cx.line(ell, t.caption.gray(INK2), Rect::new(x, self.crumb_rect.y, ew, self.crumb_rect.h), HAlign::Left);
+                cx.line(
+                    ell,
+                    t.caption.gray(INK2),
+                    Rect::new(x, self.crumb_rect.y, ew, self.crumb_rect.h),
+                    HAlign::Left,
+                );
                 x += ew;
-                cx.line(arrow, t.caption.gray(INK3), Rect::new(x, self.crumb_rect.y, arrow_w, self.crumb_rect.h), HAlign::Left);
+                cx.line(
+                    arrow,
+                    t.caption.gray(INK3),
+                    Rect::new(x, self.crumb_rect.y, arrow_w, self.crumb_rect.h),
+                    HAlign::Left,
+                );
                 x += arrow_w;
             }
             for (idx, step) in self.history.iter().enumerate() {
@@ -977,12 +1018,22 @@ impl FloatDictCard {
                 cx.line(&lbl, t.caption.gray(INK2), r, HAlign::Left);
                 self.crumbs.push((Some(idx), r, lbl));
                 x += w;
-                cx.line(arrow, t.caption.gray(INK3), Rect::new(x, self.crumb_rect.y, arrow_w, self.crumb_rect.h), HAlign::Left);
+                cx.line(
+                    arrow,
+                    t.caption.gray(INK3),
+                    Rect::new(x, self.crumb_rect.y, arrow_w, self.crumb_rect.h),
+                    HAlign::Left,
+                );
                 x += arrow_w;
             }
             let cur = one_line(self.shown_query());
             let rem = (self.crumb_rect.right() - x).max(1);
-            cx.line(&cur, t.caption.weight(Weight::SemiBold), Rect::new(x, self.crumb_rect.y, rem, self.crumb_rect.h), HAlign::Left);
+            cx.line(
+                &cur,
+                t.caption.weight(Weight::SemiBold),
+                Rect::new(x, self.crumb_rect.y, rem, self.crumb_rect.h),
+                HAlign::Left,
+            );
             cx.fill(Rect::new(self.crumb_rect.x, self.crumb_rect.bottom(), self.crumb_rect.w, t.hairline), LINE);
         }
 
@@ -1002,11 +1053,8 @@ impl FloatDictCard {
             PopupStyle::Classic => t.dictionary_headword,
         };
         let head_text = if matches!(style, PopupStyle::Kobo | PopupStyle::KoboCompact) && !self.matches.is_empty() {
-            let idx = self
-                .matches
-                .iter()
-                .position(|m| Some(&m.dictionary) == self.selected.as_ref())
-                .map_or(1, |i| i + 1);
+            let idx =
+                self.matches.iter().position(|m| Some(&m.dictionary) == self.selected.as_ref()).map_or(1, |i| i + 1);
             format!("{} ({}/{})", one_line(self.shown_query()), idx, self.matches.len())
         } else {
             one_line(self.shown_query())
@@ -1046,12 +1094,14 @@ impl FloatDictCard {
                 }
                 self.lookup_btn.draw(cx);
                 if let Some(pages) = &mut self.pages {
-                    let _ = cx.text.draw_styled_page(cx.canvas, pages, self.pager.page, self.body_rect, clip, t.hairline);
+                    let _ =
+                        cx.text.draw_styled_page(cx.canvas, pages, self.pager.page, self.body_rect, clip, t.hairline);
                 }
             }
             ModalView::None => {
                 if let Some(pages) = &mut self.pages {
-                    let _ = cx.text.draw_styled_page(cx.canvas, pages, self.pager.page, self.body_rect, clip, t.hairline);
+                    let _ =
+                        cx.text.draw_styled_page(cx.canvas, pages, self.pager.page, self.body_rect, clip, t.hairline);
                 }
                 if self.paged {
                     self.pager.draw(cx);
@@ -1086,10 +1136,20 @@ impl FloatDictCard {
                     cx.icon(icon, slot.rect, t.icon_small, fg);
                 } else {
                     let lbl = self.config.action_label(slot.action);
-                    let st = crate::ui::widgets::button::shrink_to_fit(cx.text, lbl, t.caption.weight(Weight::SemiBold), slot.rect.w - t.mm(1.0));
+                    let st = crate::ui::widgets::button::shrink_to_fit(
+                        cx.text,
+                        lbl,
+                        t.caption.weight(Weight::SemiBold),
+                        slot.rect.w - t.mm(1.0),
+                    );
                     let icon_r = Rect::new(slot.rect.x, slot.rect.y + t.mm(0.8), slot.rect.w, t.icon_small);
                     cx.icon(icon, icon_r, t.icon_small, fg);
-                    let txt_r = Rect::new(slot.rect.x + 2, icon_r.bottom(), slot.rect.w - 4, (slot.rect.bottom() - icon_r.bottom()).max(1));
+                    let txt_r = Rect::new(
+                        slot.rect.x + 2,
+                        icon_r.bottom(),
+                        slot.rect.w - 4,
+                        (slot.rect.bottom() - icon_r.bottom()).max(1),
+                    );
                     cx.line(lbl, st.gray(fg), txt_r, HAlign::Center);
                 }
             }
@@ -1276,7 +1336,12 @@ impl FloatDictCard {
         }
 
         // 7. Clickable cascade breadcrumb.
-        if self.crumb_rect.h > 0 && matches!(self.crumb_press.on_gesture(g, self.crumb_rect), Some(PressEvent::Tap | PressEvent::LongPressEnd)) {
+        if self.crumb_rect.h > 0
+            && matches!(
+                self.crumb_press.on_gesture(g, self.crumb_rect),
+                Some(PressEvent::Tap | PressEvent::LongPressEnd)
+            )
+        {
             let p = g.pos();
             if let Some((Some(idx), _, _)) = self.crumbs.iter().find(|(_, r, _)| r.contains(p)) {
                 let idx = *idx;
@@ -1744,7 +1809,12 @@ impl FloatActionMenu {
             let icon_r = Rect::new(cell.x, cell.y + t.mm(0.9), cell.w, t.icon_small);
             cx.icon(act.icon(), icon_r, t.icon_small, fg);
             let lbl_r = Rect::new(cell.x + 2, icon_r.bottom(), cell.w - 4, (cell.bottom() - icon_r.bottom()).max(1));
-            let st = crate::ui::widgets::button::shrink_to_fit(cx.text, act.short_label(), t.caption.weight(Weight::SemiBold), lbl_r.w);
+            let st = crate::ui::widgets::button::shrink_to_fit(
+                cx.text,
+                act.short_label(),
+                t.caption.weight(Weight::SemiBold),
+                lbl_r.w,
+            );
             cx.line(act.short_label(), st.gray(fg), lbl_r, HAlign::Center);
         }
         if self.border_px > 0 {
@@ -1793,10 +1863,17 @@ impl WordReviewPopup {
         this.close.place(Rect::new(inner.right() - close_s, inner.y, close_s, close_s));
         let gap = t.mm(2.0);
         let btn_y = inner.bottom() - t.button_h;
-        let third = (inner.w - 2 * gap) / 3;
-        this.see_def.place(Rect::new(inner.x, btn_y, third, t.button_h), t);
-        this.mastered.place(Rect::new(inner.x + third + gap, btn_y, third, t.button_h), t);
-        this.manage.place(Rect::new(inner.right() - third, btn_y, third, t.button_h), t);
+        if this.entry.book_id.is_empty() {
+            let half = (inner.w - gap) / 2;
+            this.see_def.place(Rect::new(inner.x, btn_y, half, t.button_h), t);
+            this.mastered.place(Rect::default(), t);
+            this.manage.place(Rect::new(inner.right() - half, btn_y, half, t.button_h), t);
+        } else {
+            let third = (inner.w - 2 * gap) / 3;
+            this.see_def.place(Rect::new(inner.x, btn_y, third, t.button_h), t);
+            this.mastered.place(Rect::new(inner.x + third + gap, btn_y, third, t.button_h), t);
+            this.manage.place(Rect::new(inner.right() - third, btn_y, third, t.button_h), t);
+        }
         this
     }
 
@@ -1825,7 +1902,12 @@ impl WordReviewPopup {
         cx.line(&self.entry.word, t.title.weight(Weight::SemiBold), word_r, HAlign::Center);
 
         if let Some(ctx) = &self.entry.context {
-            let ctx_r = Rect::new(inner.x, word_r.bottom() + t.mm(1.5), inner.w, (self.see_def.rect().y - word_r.bottom() - t.mm(3.0)).max(1));
+            let ctx_r = Rect::new(
+                inner.x,
+                word_r.bottom() + t.mm(1.5),
+                inner.w,
+                (self.see_def.rect().y - word_r.bottom() - t.mm(3.0)).max(1),
+            );
             cx.text.draw_lines(cx.canvas, ctx, t.small.gray(INK2), ctx_r, HAlign::Center, 3);
         }
 
@@ -1863,6 +1945,33 @@ impl WordReviewPopup {
     }
 }
 
+/// Applies `SpanStyle::ITALIC` across `[0..text_len)` while keeping the
+/// resulting `StyledSpan` list strictly sorted, disjoint, and nonempty.
+fn italicize_spans(text_len: usize, existing: Vec<crate::gfx::StyledSpan>) -> Vec<crate::gfx::StyledSpan> {
+    use crate::gfx::{SpanStyle, StyledSpan};
+    if text_len == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(existing.len() * 2 + 1);
+    let mut cursor = 0usize;
+    for span in existing {
+        let start = span.bytes.start.min(text_len);
+        let end = span.bytes.end.min(text_len);
+        if start >= end || start < cursor {
+            continue;
+        }
+        if cursor < start {
+            out.push(StyledSpan { bytes: cursor..start, style: SpanStyle::ITALIC });
+        }
+        out.push(StyledSpan { bytes: start..end, style: span.style.union(SpanStyle::ITALIC) });
+        cursor = end;
+    }
+    if cursor < text_len {
+        out.push(StyledSpan { bytes: cursor..text_len, style: SpanStyle::ITALIC });
+    }
+    out
+}
+
 fn one_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -1884,7 +1993,13 @@ mod tests {
         for style in PopupStyle::ALL {
             let mut cfg = FloatDictConfig { style, ..FloatDictConfig::default() };
             cfg.fix();
-            let tabs = Tabs::new(Tab::Dictionary, store.online(), Waker::new(|| {}), Languages::for_test(None, None), L10n::default());
+            let tabs = Tabs::new(
+                Tab::Dictionary,
+                store.online(),
+                Waker::new(|| {}),
+                Languages::for_test(None, None),
+                L10n::default(),
+            );
             let mut card = FloatDictCard::new(
                 "serendipity",
                 None,
@@ -1944,5 +2059,149 @@ mod tests {
         .expect("menu should fit above the word");
         assert!(menu.rect().intersect(&card_below).is_none(), "small menu must not overlap dictionary card");
         assert!(menu.rect().bottom() <= word.y, "small menu floats above selected word");
+    }
+
+    #[test]
+    fn all_four_styles_render_styled_definitions_and_respond_to_taps() {
+        use crate::dictionary::{Block, BlockKind, Entry, Span, Style};
+        use crate::gfx::{Canvas, IconRenderer, TextRenderer};
+        use crate::ui::widget::DrawCx;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().to_path_buf());
+        let theme = Theme::for_dpi(300);
+        let screen = Rect::new(0, 0, 1236, 1648);
+        let worker = Rc::new(Worker::new(store.clone(), Waker::new(|| {})));
+        let l10n = L10n::english();
+        let mut text = TextRenderer::new();
+        let mut icons = IconRenderer::default();
+
+        // Multi-span rich StarDict definition (headword, italic POS, bold sense, quote, example).
+        let body = "n. (literary) the occurrence of finding valuable or agreeable things not sought for; fortunate happenstance. \"A moment of pure serendipity.\"";
+        let spans = vec![
+            Span { start: 0, end: 2, style: Style::ITALIC },
+            Span { start: 3, end: 13, style: Style::BOLD },
+            Span { start: 109, end: body.len() as u32, style: Style::ITALIC },
+        ];
+        let phon = "/ˌsɛrənˈdɪpɪti/";
+        let rich_state = State::Definition {
+            entries: vec![Entry {
+                headword: "serendipity".into(),
+                blocks: vec![
+                    Block {
+                        kind: BlockKind::Text,
+                        depth: 0,
+                        text: phon.into(),
+                        spans: vec![Span { start: 0, end: phon.len() as u32, style: Style::PHONETIC }],
+                    },
+                    Block { kind: BlockKind::Text, depth: 0, text: body.into(), spans },
+                ],
+            }],
+            base_forms: None,
+        };
+
+        for style in PopupStyle::ALL {
+            let mut cfg = FloatDictConfig { style, ..FloatDictConfig::default() };
+            cfg.fix();
+            let tabs =
+                Tabs::new(Tab::Dictionary, store.online(), Waker::new(|| {}), Languages::for_test(None, None), l10n);
+            let mut card = FloatDictCard::new(
+                "serendipity",
+                None,
+                Some("A happy serendipity in the garden.".into()),
+                worker.clone(),
+                store.clone(),
+                cfg,
+                &theme,
+                screen,
+                Some(Rect::new(200, 300, 180, 44)),
+                Selection::default(),
+                tabs,
+                &[],
+                false,
+                l10n,
+            );
+            card.request = 999;
+            card.first_frame = false;
+            card.pending = false;
+            card.complete = true;
+            card.catalog = vec![crate::dictionary::Dictionary {
+                id: "dict-1".into(),
+                name: "Oxford English Dictionary".into(),
+                path: std::path::PathBuf::from("/tmp/oed.ifo"),
+                relative: std::path::PathBuf::from("oed.ifo"),
+                source: 0,
+                word_count: Some(50_000),
+                error: None,
+                disabled: false,
+            }];
+            card.selected = Some("dict-1".into());
+            card.matches = vec![Match {
+                dictionary: "dict-1".into(),
+                hits: crate::dictionary::Hits {
+                    records: vec![("serendipity".into(), 0, 10)],
+                    forms: None,
+                    parts: false,
+                },
+                query: "serendipity".into(),
+                units: None,
+            }];
+            card.state = rich_state.clone();
+            card.pages = None;
+
+            let mut canvas = Canvas::new(screen.w as u32, screen.h as u32);
+            canvas.fill(PAPER);
+            let mut hints = Vec::new();
+            let mut dcx = DrawCx::english(&mut canvas, &mut text, &mut icons, &theme, &mut hints);
+            card.draw(&mut dcx);
+
+            assert!(card.pages.is_some(), "style {style:?} must paginate cleanly");
+            assert!(card.body_rect.h > 40, "style {style:?} must have usable body height");
+            // Count dark pixels inside body_rect to guarantee the definition actually drew (never blank!).
+            let b = card.body_rect;
+            let raw = canvas.raw();
+            let stride = screen.w as usize;
+            let mut dark_pixels = 0usize;
+            for y in b.y.max(0)..b.bottom().min(screen.h) {
+                for x in b.x.max(0)..b.right().min(screen.w) {
+                    if raw[y as usize * stride + x as usize] < 200 {
+                        dark_pixels += 1;
+                    }
+                }
+            }
+            assert!(dark_pixels > 150, "style {style:?} body_rect drew only {dark_pixels} dark pixels (blank!)");
+
+            // Verify tapping an actionable footer/header button fires FloatDictEvent (Press state survived!).
+            let slot = card
+                .action_slots
+                .iter()
+                .find(|s| matches!(s.action, FloatAction::SaveReview | FloatAction::Highlight | FloatAction::Wikipedia))
+                .expect("expected an actionable button slot");
+            let act = slot.action;
+            let pt = slot.rect.center();
+            let mut toast = None;
+            let mut forced = Vec::new();
+            let mut needs_redraw = false;
+            let mut swipe = None;
+            let mut ecx = EventCx {
+                theme: &theme,
+                screen,
+                now: std::time::Instant::now(),
+                battery: None,
+                dark: false,
+                l10n,
+                toast: &mut toast,
+                forced: &mut forced,
+                needs_redraw: &mut needs_redraw,
+                swipe: &mut swipe,
+            };
+            assert!(card.on_gesture(&Gesture::Down(pt), &mut ecx).is_none());
+            let ev = card.on_gesture(&Gesture::Tap(pt), &mut ecx);
+            let responded = ev.is_some()
+                || card.tabs.current() != Tab::Dictionary
+                || card.modal != ModalView::None
+                || card.banner.is_some();
+            assert!(responded, "style {style:?} action button {act:?} did not respond to tap!");
+        }
     }
 }

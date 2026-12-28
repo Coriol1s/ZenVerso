@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-/// Valid font sizes exposed in FloatDict's appearance menu (pt).
-pub const FONT_SIZES: [u8; 11] = [12, 16, 20, 22, 24, 26, 28, 30, 34, 38, 44];
+/// Valid font sizes exposed in FloatDict's appearance menu (Verso typographic
+/// pt; Verso's default dictionary body is 9 pt).
+pub const FONT_SIZES: [u8; 10] = [6, 7, 8, 9, 10, 11, 12, 14, 16, 18];
 /// Height threshold (%) at which a dedicated top-right Close button and
 /// top safe-area clearance appear so the user is never trapped.
 pub const FULLSCREEN_CLOSE_PCT: u8 = 85;
@@ -43,7 +44,8 @@ pub enum PopupStyle {
 
 impl PopupStyle {
     #[cfg(test)]
-    pub const ALL: [PopupStyle; 4] = [PopupStyle::Classic, PopupStyle::Kobo, PopupStyle::KoboCompact, PopupStyle::Kindle];
+    pub const ALL: [PopupStyle; 4] =
+        [PopupStyle::Classic, PopupStyle::Kobo, PopupStyle::KoboCompact, PopupStyle::Kindle];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -330,8 +332,12 @@ pub struct FloatDictConfig {
     pub position: PopupPosition,
     /// Card height as a percentage of screen height (`20..=100`).
     pub card_height_pct: u8,
-    /// Definition font size in points (`FONT_SIZES`).
+    /// Definition font size in Verso typographic points (`FONT_SIZES`, default 9 pt).
     pub font_size_pt: u8,
+    /// Marks configs already migrated from v1.1.4/v1.1.5's KOReader font scale (12..=44)
+    /// to Verso's typographic point scale (6..=18).
+    #[serde(default)]
+    pub font_scale_v2: bool,
     /// Border thickness in pixels (`0..=10`).
     pub border_thickness: u8,
     /// Border darkness percentage (`0` white .. `100` solid black).
@@ -371,7 +377,8 @@ impl Default for FloatDictConfig {
             style: PopupStyle::Classic,
             position: PopupPosition::NearWord,
             card_height_pct: 38,
-            font_size_pt: 20,
+            font_size_pt: 9,
+            font_scale_v2: true,
             border_thickness: 2,
             border_darkness_pct: 100,
             kindle_tab_icons: false,
@@ -395,11 +402,19 @@ impl FloatDictConfig {
     /// Clamps numeric fields and ensures every `FloatAction` appears once in `action_order`.
     pub fn fix(&mut self) {
         self.card_height_pct = self.card_height_pct.clamp(20, 100);
+        if !self.font_scale_v2 {
+            // Migrate saved v1.1.4/v1.1.5 configs (KOReader 12..=44 scale, default 20)
+            // into Verso's 72-DPI typographic points (6..=18, default 9).
+            if self.font_size_pt >= 12 {
+                self.font_size_pt = ((u16::from(self.font_size_pt) * 9 + 10) / 20) as u8;
+            }
+            self.font_scale_v2 = true;
+        }
         if !FONT_SIZES.contains(&self.font_size_pt) {
             self.font_size_pt = FONT_SIZES
                 .into_iter()
                 .min_by_key(|&s| (i16::from(s) - i16::from(self.font_size_pt)).abs())
-                .unwrap_or(20);
+                .unwrap_or(9);
         }
         self.border_thickness = self.border_thickness.min(10);
         self.border_darkness_pct = ((self.border_darkness_pct.min(100) + 5) / 10) * 10;
@@ -440,9 +455,7 @@ impl FloatDictConfig {
 
     /// Whether the paired small selection menu can appear alongside the card.
     pub fn paired_small_menu_allowed(&self) -> bool {
-        self.small_menu_enabled
-            && self.card_height_pct < SMALL_MENU_MAX_CARD_PCT
-            && !self.small_menu_buttons.is_empty()
+        self.small_menu_enabled && self.card_height_pct < SMALL_MENU_MAX_CARD_PCT && !self.small_menu_buttons.is_empty()
     }
 
     /// Border gray value (`0` black .. `255` white) derived from `border_darkness_pct`.
@@ -476,10 +489,7 @@ impl FloatDictConfig {
     }
 
     pub fn action_icon(&self, action: FloatAction) -> Icon {
-        self.custom_icons
-            .get(action.key())
-            .and_then(|k| super::icon_by_key(k))
-            .unwrap_or_else(|| action.default_icon())
+        self.custom_icons.get(action.key()).and_then(|k| super::icon_by_key(k)).unwrap_or_else(|| action.default_icon())
     }
 
     pub fn action_icon_key(&self, action: FloatAction) -> Option<&str> {
@@ -527,10 +537,7 @@ impl LookupHistory {
     }
 
     pub fn load(store: &Store) -> Self {
-        std::fs::read(Self::path(store))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        std::fs::read(Self::path(store)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
     pub fn save(&self, store: &Store) {
@@ -617,5 +624,22 @@ mod tests {
         assert_eq!(h.words, vec!["Serendipity", "ephemeral"]);
         LookupHistory::clear(&store);
         assert!(LookupHistory::load(&store).words.is_empty());
+    }
+
+    #[test]
+    fn legacy_koreader_font_size_migrates_to_verso_points() {
+        let mut cfg: FloatDictConfig = serde_json::from_str(r#"{"font_size_pt": 20}"#).unwrap();
+        assert!(!cfg.font_scale_v2);
+        cfg.fix();
+        assert!(cfg.font_scale_v2);
+        assert_eq!(cfg.font_size_pt, 9);
+
+        let mut large: FloatDictConfig = serde_json::from_str(r#"{"font_size_pt": 36}"#).unwrap();
+        large.fix();
+        assert_eq!(large.font_size_pt, 16);
+
+        // Once migrated, an explicit 16 pt setting is preserved across future `fix()` calls.
+        large.fix();
+        assert_eq!(large.font_size_pt, 16);
     }
 }

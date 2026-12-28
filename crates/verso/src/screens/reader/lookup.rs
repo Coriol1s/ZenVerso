@@ -88,14 +88,7 @@ impl Reader {
         let fallback_ctx = self.selection.selected.as_ref().and_then(|s| s.context.as_ref()).map(|c| c.text.as_str());
         let ctx = context.or(fallback_ctx);
         if wr
-            .record_word(
-                word,
-                ctx,
-                &self.id,
-                &self.metadata.title,
-                &self.metadata.authors,
-                crate::update::unix_now(),
-            )
+            .record_word(word, ctx, &self.id, &self.metadata.title, &self.metadata.authors, crate::update::unix_now())
             .is_some()
         {
             wr.save(&self.store);
@@ -221,8 +214,12 @@ impl Reader {
     /// Resizes the book's selection to the span the card's shown dictionary
     /// matched, which may be longer or shorter than the long-pressed word.
     pub(super) fn fit_selection(&mut self) {
-        let Overlay::Lookup(lookup) = &self.overlay else { return };
-        if let Some(units) = lookup.book_units()
+        let units = match &self.overlay {
+            Overlay::Lookup(lookup) => lookup.book_units(),
+            Overlay::FloatDict(card) => card.book_units(),
+            _ => None,
+        };
+        if let Some(units) = units
             && let Some(context) = self.selection_context()
         {
             self.selection.fit(units, context, &self.worker);
@@ -298,10 +295,7 @@ impl Reader {
                 self.save_highlight(None, cx);
                 return;
             }
-            if word_count <= 3
-                && text.trim().chars().count() <= LONGEST_WORD
-                && self.try_xray_lookup(&text, cx)
-            {
+            if word_count <= 3 && text.trim().chars().count() <= LONGEST_WORD && self.try_xray_lookup(&text, cx) {
                 return;
             }
             if word_count == 1 && text.trim().chars().count() <= LONGEST_WORD {

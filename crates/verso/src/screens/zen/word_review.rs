@@ -184,11 +184,9 @@ impl WordReviewScreen {
 
     fn refresh_rows(&mut self) {
         self.grid_rows_cache = match self.filter {
-            FilterTab::Book => self
-                .book_id
-                .as_deref()
-                .map(|id| self.wr.book_pending(id))
-                .unwrap_or_else(|| self.wr.all_pending()),
+            FilterTab::Book => {
+                self.book_id.as_deref().map(|id| self.wr.book_pending(id)).unwrap_or_else(|| self.wr.all_pending())
+            }
             FilterTab::All => self.wr.all_pending(),
             FilterTab::Mastered => self.wr.all_mastered(),
         };
@@ -318,18 +316,22 @@ impl WordReviewScreen {
             let btn_y = c.bottom() - t.button_h;
             let gap = t.mm(2.5);
             let mastered = self.fc.as_ref().and_then(|f| f.current()).is_some_and(|e| e.mastered);
-            self.fc_master_btn = Button::new(
-                if mastered { "↩ Move to Review" } else { "Mark as Mastered" },
-                ButtonKind::Primary,
-            );
+            self.fc_master_btn =
+                Button::new(if mastered { "↩ Move to Review" } else { "Mark as Mastered" }, ButtonKind::Primary);
             let del_w = t.mm(26.0);
             self.fc_master_btn.place(Rect::new(c.x, btn_y, (c.w - del_w - gap).max(1), t.button_h), t);
             self.fc_delete_btn = Button::new("Delete", ButtonKind::Secondary);
             self.fc_delete_btn.place(Rect::new(c.right() - del_w, btn_y, del_w, t.button_h), t);
 
             let body_top = c.y + ch_h + t.mm(16.0);
-            let body_bot = btn_y - t.mm(3.0);
+            let pager_h = t.mm(6.5);
+            let show_pager = show_def && self.fc.as_ref().is_some_and(|f| f.pager.pages > 1);
+            let body_bot = if show_pager { btn_y - t.mm(3.0) - pager_h - t.mm(1.0) } else { btn_y - t.mm(3.0) };
             self.fc_body_rect = Rect::new(c.x, body_top, c.w, (body_bot - body_top).max(1));
+            if let Some(fc) = &mut self.fc {
+                let pager_r = Rect::new(c.x, btn_y - t.mm(3.0) - pager_h, c.w, pager_h);
+                fc.pager.place(pager_r, t);
+            }
         }
     }
 
@@ -390,11 +392,8 @@ impl WordReviewScreen {
         if fc.matches.len() <= 1 {
             return;
         }
-        let cur = fc
-            .matches
-            .iter()
-            .position(|m| Some(&m.dictionary) == fc.selected_dict.as_ref())
-            .unwrap_or(0) as isize;
+        let cur =
+            fc.matches.iter().position(|m| Some(&m.dictionary) == fc.selected_dict.as_ref()).unwrap_or(0) as isize;
         let next = (cur + delta).rem_euclid(fc.matches.len() as isize) as usize;
         let id = fc.matches[next].dictionary.clone();
         fc.selected_dict = Some(id.clone());
@@ -454,7 +453,10 @@ impl Screen for WordReviewScreen {
                 }
             }
             if let Some((_, first)) = self.tab_rects.first() {
-                cx.fill(Rect::new(self.screen.x + t.margin, first.bottom(), self.screen.w - 2 * t.margin, t.hairline), LINE);
+                cx.fill(
+                    Rect::new(self.screen.x + t.margin, first.bottom(), self.screen.w - 2 * t.margin, t.hairline),
+                    LINE,
+                );
             }
 
             if self.delete_btn.rect().w > 0 {
@@ -470,7 +472,12 @@ impl Screen for WordReviewScreen {
                 } else {
                     "No words in this view."
                 };
-                let r = Rect::new(self.screen.x + t.margin, self.screen.center().y - t.mm(8.0), self.screen.w - 2 * t.margin, t.mm(16.0));
+                let r = Rect::new(
+                    self.screen.x + t.margin,
+                    self.screen.center().y - t.mm(8.0),
+                    self.screen.w - 2 * t.margin,
+                    t.mm(16.0),
+                );
                 cx.paragraph(msg, t.body.gray(INK2), r, HAlign::Center);
             } else {
                 for &(idx, r) in &self.grid_cells {
@@ -521,11 +528,8 @@ impl Screen for WordReviewScreen {
         let Some(entry) = fc.current().cloned() else { return };
 
         let counter = if fc.show_definition && !fc.matches.is_empty() {
-            let idx = fc
-                .matches
-                .iter()
-                .position(|m| Some(&m.dictionary) == fc.selected_dict.as_ref())
-                .map_or(1, |i| i + 1);
+            let idx =
+                fc.matches.iter().position(|m| Some(&m.dictionary) == fc.selected_dict.as_ref()).map_or(1, |i| i + 1);
             format!("{}/{}", idx, fc.matches.len())
         } else {
             format!("{}/{}", fc.index + 1, fc.deck.len())
@@ -538,7 +542,8 @@ impl Screen for WordReviewScreen {
         cx.fill(Rect::new(c.x, hdr_div_y, c.w, t.hairline), LINE);
 
         let word_r = Rect::new(c.x, hdr_div_y + t.mm(2.0), c.w, t.mm(11.0));
-        let word_style = crate::ui::widgets::button::shrink_to_fit(cx.text, &entry.word, t.title.weight(Weight::SemiBold), c.w);
+        let word_style =
+            crate::ui::widgets::button::shrink_to_fit(cx.text, &entry.word, t.title.weight(Weight::SemiBold), c.w);
         cx.line(&entry.word, word_style, word_r, HAlign::Center);
 
         if fc.show_definition {
@@ -567,7 +572,12 @@ impl Screen for WordReviewScreen {
                         wikipedia: crate::online::wikipedia::Edition::ENGLISH,
                         book: None,
                         source: None,
-                        target: self.store.settings().translate_language.as_deref().and_then(crate::online::translate::language),
+                        target: self
+                            .store
+                            .settings()
+                            .translate_language
+                            .as_deref()
+                            .and_then(crate::online::translate::language),
                         written: None,
                         provider: self.store.settings().translate_provider,
                         deepl_api_key: self.store.settings().deepl_api_key.clone(),
@@ -594,24 +604,54 @@ impl Screen for WordReviewScreen {
             }
 
             if fc.pages.is_none() {
-                let prose = t.with_dictionary_size(18);
+                let want_pt = i32::from(Config::load(&self.store).floatdict.font_size_pt).clamp(6, 18);
+                let fits = |pt: &i32| {
+                    t.with_dictionary_size(*pt).dictionary_headword.line_height() <= self.fc_body_rect.h as f32
+                };
+                let pt = (6..=want_pt).rev().find(fits).unwrap_or(6);
+                let prose = t.with_dictionary_size(pt);
                 let blocks: Vec<StyledBlock> =
                     dictionary_content(&fc.state, fc.pending, false, &[], false, &prose, cx.l10n);
                 if let Ok(mut paginated) = StyledPagination::new(blocks, self.fc_body_rect.w, self.fc_body_rect.h)
-                    && cx.text.paginate_styled_until(&mut paginated, 1).is_ok()
+                    && cx.text.paginate_styled_until(&mut paginated, 2).is_ok()
                 {
+                    let pages = paginated.pages().len().max(1);
+                    let multi = pages > 1 || !paginated.is_complete();
+                    if multi {
+                        let pager_h = t.mm(6.5);
+                        let new_h = (self.fc_body_rect.h - pager_h - t.mm(1.0)).max(1);
+                        if paginated.repage(new_h).is_ok() && cx.text.paginate_styled_until(&mut paginated, 2).is_ok() {
+                            self.fc_body_rect.h = new_h;
+                        }
+                    }
                     fc.pager.set(0, paginated.pages().len().max(1));
+                    fc.pager.incomplete = !paginated.is_complete();
                     fc.pages = Some(paginated);
                 }
             }
             if let Some(pages) = &mut fc.pages {
+                if fc.pager.page >= pages.pages().len() {
+                    let _ = cx.text.paginate_styled_until(pages, fc.pager.page + 1);
+                    fc.pager.set(fc.pager.page.min(pages.pages().len().saturating_sub(1)), pages.pages().len().max(1));
+                    fc.pager.incomplete = !pages.is_complete();
+                }
                 let clip = self.fc_body_rect.inset(-t.mm(0.5).max(2));
                 let _ = cx.text.draw_styled_page(cx.canvas, pages, fc.pager.page, self.fc_body_rect, clip, t.hairline);
+            }
+            if fc.pager.pages > 1 || fc.pager.incomplete {
+                fc.pager.draw(cx);
             }
         } else {
             let ctx = entry.context.as_deref().unwrap_or("(no context saved for this word)");
             let ctx_h = (self.fc_body_rect.h - t.mm(10.0)).max(t.mm(12.0));
-            cx.text.draw_lines(cx.canvas, ctx, t.body, Rect::new(self.fc_body_rect.x, self.fc_body_rect.y, self.fc_body_rect.w, ctx_h), HAlign::Center, 6);
+            cx.text.draw_lines(
+                cx.canvas,
+                ctx,
+                t.body,
+                Rect::new(self.fc_body_rect.x, self.fc_body_rect.y, self.fc_body_rect.w, ctx_h),
+                HAlign::Center,
+                6,
+            );
             let mut book_line = entry.book_title.clone();
             if !entry.book_author.is_empty() {
                 if !book_line.is_empty() {
@@ -620,7 +660,12 @@ impl Screen for WordReviewScreen {
                 book_line.push_str(&entry.book_author);
             }
             if !book_line.is_empty() {
-                let book_r = Rect::new(self.fc_body_rect.x, self.fc_body_rect.bottom() - t.mm(8.0), self.fc_body_rect.w, t.mm(7.0));
+                let book_r = Rect::new(
+                    self.fc_body_rect.x,
+                    self.fc_body_rect.bottom() - t.mm(8.0),
+                    self.fc_body_rect.w,
+                    t.mm(7.0),
+                );
                 cx.line(&book_line, t.caption.gray(INK2), book_r, HAlign::Center);
             }
         }
@@ -777,7 +822,10 @@ impl Screen for WordReviewScreen {
             self.place(t);
             return Action::None;
         }
-        if matches!(self.fc_mastered_hdr_press.on_gesture(&g, self.fc_mastered_hdr), Some(PressEvent::Tap | PressEvent::LongPressEnd)) {
+        if matches!(
+            self.fc_mastered_hdr_press.on_gesture(&g, self.fc_mastered_hdr),
+            Some(PressEvent::Tap | PressEvent::LongPressEnd)
+        ) {
             self.mode = ViewMode::Grid;
             self.fc = None;
             self.filter = FilterTab::Mastered;
@@ -826,6 +874,15 @@ impl Screen for WordReviewScreen {
                 }
             }
             self.place(t);
+            return Action::None;
+        }
+
+        if let Some(fc) = &mut self.fc
+            && fc.show_definition
+            && (fc.pager.pages > 1 || fc.pager.incomplete)
+            && let Some(PagerEvent::Changed(page)) = fc.pager.on_gesture(&g)
+        {
+            fc.pager.page = page;
             return Action::None;
         }
 
@@ -879,16 +936,27 @@ impl Screen for WordReviewScreen {
                     cx.redraw();
                 }
             }
-            ViewMode::Flashcards => match key {
-                KeyAction::PageNext => {
-                    self.step_fc_card(1, t);
+            ViewMode::Flashcards => {
+                if let Some(fc) = &mut self.fc
+                    && fc.show_definition
+                    && (fc.pager.pages > 1 || fc.pager.incomplete)
+                    && let Some(page) = fc.pager.on_key(key)
+                {
+                    fc.pager.page = page;
                     cx.redraw();
+                    return Action::None;
                 }
-                KeyAction::PagePrev => {
-                    self.step_fc_card(-1, t);
-                    cx.redraw();
+                match key {
+                    KeyAction::PageNext => {
+                        self.step_fc_card(1, t);
+                        cx.redraw();
+                    }
+                    KeyAction::PagePrev => {
+                        self.step_fc_card(-1, t);
+                        cx.redraw();
+                    }
                 }
-            },
+            }
         }
         Action::None
     }

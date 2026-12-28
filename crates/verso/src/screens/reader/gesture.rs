@@ -642,6 +642,7 @@ impl Reader {
                         FloatDictEvent::OpenXRay(query) => {
                             self.overlay = Overlay::None;
                             if !self.try_xray_lookup(&query, cx) {
+                                self.selection.clear();
                                 cx.toast("No X-Ray match for this term", None);
                             }
                         }
@@ -702,10 +703,13 @@ impl Reader {
                         SmallMenuEvent::XRay => {
                             let query = self.selection.selected.as_ref().map(|s| s.text.clone());
                             self.overlay = Overlay::None;
-                            if let Some(q) = query
-                                && !self.try_xray_lookup(&q, cx)
-                            {
-                                cx.toast("No X-Ray match for this term", None);
+                            if let Some(q) = query {
+                                if !self.try_xray_lookup(&q, cx) {
+                                    self.selection.clear();
+                                    cx.toast("No X-Ray match for this term", None);
+                                }
+                            } else {
+                                self.selection.clear();
                             }
                         }
                         SmallMenuEvent::Extend => {

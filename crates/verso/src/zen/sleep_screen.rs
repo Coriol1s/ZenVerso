@@ -151,12 +151,8 @@ pub enum SleepLayout {
 }
 
 impl SleepLayout {
-    pub const ALL: [SleepLayout; 4] = [
-        SleepLayout::FooterBar,
-        SleepLayout::TopAndBottom,
-        SleepLayout::CornerCard,
-        SleepLayout::CenteredCard,
-    ];
+    pub const ALL: [SleepLayout; 4] =
+        [SleepLayout::FooterBar, SleepLayout::TopAndBottom, SleepLayout::CornerCard, SleepLayout::CenteredCard];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -236,7 +232,8 @@ impl SleepContext {
         {
             ctx.title = entry.book.metadata.title.clone();
             ctx.author = entry.book.metadata.authors.clone();
-            ctx.progress_pct = Some(((entry.status.progress + 50) / 100).min(100) as u8);
+            ctx.progress_pct =
+                Some(if entry.status.finished { 100 } else { ((entry.status.progress + 50) / 100).min(100) as u8 });
         }
         let history = History::load(&store.root(), crate::stats::Day::today());
         let today = history.totals_on(history.today());
@@ -258,6 +255,7 @@ pub fn draw_overlay(cx: &mut DrawCx, cfg: &SleepScreenConfig, ctx: &SleepContext
     let bg = if cfg.invert_banner { INK } else { PAPER };
     let fg = if cfg.invert_banner { PAPER } else { INK };
     let fg_sub = if cfg.invert_banner { LINE } else { INK2 };
+    let track = if cfg.invert_banner { INK2 } else { LINE };
     let border = if cfg.invert_banner { PAPER } else { INK };
 
     let status_line = format_status_line(cfg, ctx);
@@ -265,9 +263,9 @@ pub fn draw_overlay(cx: &mut DrawCx, cfg: &SleepScreenConfig, ctx: &SleepContext
     let title_line = if cfg.show_title { ctx.title.as_str() } else { "" };
     let author_line = if cfg.show_author { ctx.author.as_str() } else { "" };
     let note_line = cfg.custom_note.trim();
+    let progress = cfg.show_progress.then_some(ctx.progress_pct).flatten();
 
     let pad = t.mm(4.0);
-    let line_h = t.mm(5.0);
 
     match cfg.layout {
         SleepLayout::TopAndBottom => {
@@ -286,25 +284,32 @@ pub fn draw_overlay(cx: &mut DrawCx, cfg: &SleepScreenConfig, ctx: &SleepContext
                 let style = TextStyle::new(t.small.size, Weight::SemiBold, Family::Sans).gray(fg);
                 cx.line(&text, style, top.inset_xy(pad, 0), HAlign::Center);
             }
+            let foot_h = t.mm(30.0);
             draw_footer_card(
                 cx,
-                Rect::new(bounds.x, bounds.bottom() - t.mm(24.0), bounds.w, t.mm(24.0)),
+                Rect::new(bounds.x, bounds.bottom() - foot_h, bounds.w, foot_h),
                 false,
                 bg,
                 fg,
                 fg_sub,
+                track,
                 border,
                 title_line,
                 author_line,
                 &stats_line,
                 "",
-                cfg.show_progress.then_some(ctx.progress_pct).flatten(),
+                progress,
             );
         }
         SleepLayout::FooterBar => {
-            let h = t.mm(28.0);
+            let h = t.mm(32.0);
             let footer = Rect::new(bounds.x, bounds.bottom() - h, bounds.w, h);
-            let extra = join_non_empty(&[&stats_line, &status_line, note_line]);
+            let second_line = join_non_empty(&[&status_line, note_line]);
+            let (meta, note) = if stats_line.is_empty() {
+                (second_line.as_str(), "")
+            } else {
+                (stats_line.as_str(), second_line.as_str())
+            };
             draw_footer_card(
                 cx,
                 footer,
@@ -312,18 +317,20 @@ pub fn draw_overlay(cx: &mut DrawCx, cfg: &SleepScreenConfig, ctx: &SleepContext
                 bg,
                 fg,
                 fg_sub,
+                track,
                 border,
                 title_line,
                 author_line,
-                &extra,
-                "",
-                cfg.show_progress.then_some(ctx.progress_pct).flatten(),
+                meta,
+                note,
+                progress,
             );
         }
         SleepLayout::CornerCard => {
             let card_w = (bounds.w - 2 * t.mm(8.0)).min(t.mm(105.0));
-            let card_h = t.mm(30.0);
-            let card = Rect::new(bounds.x + (bounds.w - card_w) / 2, bounds.bottom() - card_h - t.mm(8.0), card_w, card_h);
+            let card_h = t.mm(32.0);
+            let card =
+                Rect::new(bounds.x + (bounds.w - card_w) / 2, bounds.bottom() - card_h - t.mm(8.0), card_w, card_h);
             let extra = join_non_empty(&[&stats_line, &status_line]);
             draw_footer_card(
                 cx,
@@ -332,25 +339,21 @@ pub fn draw_overlay(cx: &mut DrawCx, cfg: &SleepScreenConfig, ctx: &SleepContext
                 bg,
                 fg,
                 fg_sub,
+                track,
                 border,
                 title_line,
                 author_line,
                 &extra,
                 note_line,
-                cfg.show_progress.then_some(ctx.progress_pct).flatten(),
+                progress,
             );
         }
         SleepLayout::CenteredCard => {
             let card_w = (bounds.w - 2 * t.mm(10.0)).min(t.mm(110.0));
             let card_h = t.mm(34.0);
-            let card = Rect::new(
-                bounds.x + (bounds.w - card_w) / 2,
-                bounds.y + (bounds.h - card_h) / 2,
-                card_w,
-                card_h,
-            );
+            let card =
+                Rect::new(bounds.x + (bounds.w - card_w) / 2, bounds.y + (bounds.h - card_h) / 2, card_w, card_h);
             let extra = join_non_empty(&[&stats_line, &status_line]);
-            let _ = line_h;
             draw_footer_card(
                 cx,
                 card,
@@ -358,12 +361,13 @@ pub fn draw_overlay(cx: &mut DrawCx, cfg: &SleepScreenConfig, ctx: &SleepContext
                 bg,
                 fg,
                 fg_sub,
+                track,
                 border,
                 title_line,
                 author_line,
                 &extra,
                 note_line,
-                cfg.show_progress.then_some(ctx.progress_pct).flatten(),
+                progress,
             );
         }
     }
@@ -377,6 +381,7 @@ fn draw_footer_card(
     bg: u8,
     fg: u8,
     fg_sub: u8,
+    track: u8,
     border: u8,
     title: &str,
     author: &str,
@@ -384,6 +389,9 @@ fn draw_footer_card(
     note: &str,
     progress_pct: Option<u8>,
 ) {
+    if title.is_empty() && author.is_empty() && meta.is_empty() && note.is_empty() && progress_pct.is_none() {
+        return;
+    }
     let t = cx.theme;
     if rounded {
         cx.canvas.fill_rounded_rect(rect, t.mm(2.2) as f32, bg);
@@ -412,7 +420,7 @@ fn draw_footer_card(
         let bar_h = t.mm(1.3).max(3);
         let pct_w = t.mm(11.0);
         let bar = Rect::new(inner.x, y + (t.mm(4.0) - bar_h) / 2, (inner.w - pct_w - t.mm(2.0)).max(20), bar_h);
-        cx.fill(bar, fg_sub);
+        cx.fill(bar, track);
         let fill_w = (bar.w as u32 * u32::from(pct.min(100)) / 100) as i32;
         if fill_w > 0 {
             cx.fill(Rect::new(bar.x, bar.y, fill_w, bar.h), fg);
@@ -454,7 +462,11 @@ pub fn format_status_line(cfg: &SleepScreenConfig, ctx: &SleepContext) -> String
     if cfg.show_battery
         && let Some(b) = ctx.battery
     {
-        parts.push(if b.charging { format!("Battery {}% (charging)", b.percent) } else { format!("Battery {}%", b.percent) });
+        parts.push(if b.charging {
+            format!("Battery {}% (charging)", b.percent)
+        } else {
+            format!("Battery {}%", b.percent)
+        });
     }
     parts.join(" · ")
 }
@@ -520,10 +532,7 @@ pub fn pokedex_count(store: &Store) -> usize {
     }
     let dir = pokedex_dir_path(store);
     if let Ok(rd) = std::fs::read_dir(&dir) {
-        return rd
-            .flatten()
-            .filter(|e| e.path().is_file() && is_image_name(&e.file_name().to_string_lossy()))
-            .count();
+        return rd.flatten().filter(|e| e.path().is_file() && is_image_name(&e.file_name().to_string_lossy())).count();
     }
     0
 }
@@ -532,9 +541,8 @@ pub fn pokedex_count(store: &Store) -> usize {
 /// atomically into `zenverso/data/sleep-screens/pokedex-1025.zip`.
 pub fn download_pokedex_pack(store: &Store) -> Result<usize> {
     let client = Client::new(Duration::from_secs(20), Duration::from_secs(600), true);
-    let ans = client
-        .get_headers_follow(POKEDEX_PACK_URL, &[], POKEDEX_ZIP_LIMIT)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let ans =
+        client.get_headers_follow(POKEDEX_PACK_URL, &[], POKEDEX_ZIP_LIMIT).map_err(|e| anyhow::anyhow!("{e}"))?;
     ensure!(ans.status < 400 && !ans.body.is_empty(), "download failed (HTTP {})", ans.status);
     let count = {
         let cursor = std::io::Cursor::new(&ans.body);
@@ -553,8 +561,8 @@ pub fn download_pokedex_pack(store: &Store) -> Result<usize> {
 }
 
 /// Resolves a user-configured custom sleep image folder (absolute path or
-/// relative to `/mnt/us`).
-pub fn resolve_folder(raw: &str) -> Option<PathBuf> {
+/// relative to storage root, falling back to `store.root()` on desktop/tests).
+pub fn resolve_folder_in(store: &Store, raw: &str) -> Option<PathBuf> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -563,7 +571,7 @@ pub fn resolve_folder(raw: &str) -> Option<PathBuf> {
     if p.is_absolute() {
         return Some(p);
     }
-    let root = crate::store::storage_root().unwrap_or_else(|| PathBuf::from("/mnt/us"));
+    let root = crate::store::storage_root().unwrap_or_else(|| store.root());
     Some(root.join(trimmed))
 }
 
@@ -616,10 +624,8 @@ fn next_index(store: &Store, key: &str, len: usize, order: SleepPickOrder) -> us
         return 0;
     }
     let cursor_path = sleep_screens_dir(store).join(format!("cursor-{key}.txt"));
-    let prev: usize = std::fs::read_to_string(&cursor_path)
-        .ok()
-        .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(usize::MAX);
+    let prev: usize =
+        std::fs::read_to_string(&cursor_path).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(usize::MAX);
     let idx = match order {
         SleepPickOrder::InOrder => prev.wrapping_add(1) % len,
         SleepPickOrder::Random => {
@@ -663,12 +669,17 @@ fn decode_to_gray_fit(bytes: &[u8], target_w: u32, target_h: u32) -> Option<Cove
 /// Picks and decodes the next Pokédex or custom-folder greyscale sleep screen
 /// image at `(target_w, target_h)`. Returns `None` if source is `Default` or no
 /// images are installed yet (falling back cleanly to Verso's sleep art).
-pub fn pick_background_image(store: &Store, cfg: &SleepScreenConfig, target_w: u32, target_h: u32) -> Option<CoverImage> {
+pub fn pick_background_image(
+    store: &Store,
+    cfg: &SleepScreenConfig,
+    target_w: u32,
+    target_h: u32,
+) -> Option<CoverImage> {
     match cfg.source {
         SleepSource::Default => None,
         SleepSource::Pokedex => pick_pokedex_image(store, cfg, target_w, target_h),
         SleepSource::Folder => {
-            let dir = resolve_folder(&cfg.custom_folder)?;
+            let dir = resolve_folder_in(store, &cfg.custom_folder)?;
             pick_folder_image(store, &dir, None, cfg.order, "folder", target_w, target_h)
         }
     }
@@ -783,7 +794,9 @@ mod tests {
         let file = std::fs::File::create(&zip_path).unwrap();
         let mut zw = zip::ZipWriter::new(file);
         let opts = zip::write::SimpleFileOptions::default();
-        for (name, shade) in [("0001-bulbasaur.png", 32u8), ("0152-chikorita.png", 128u8), ("1025-pecharunt.png", 224u8)] {
+        for (name, shade) in
+            [("0001-bulbasaur.png", 32u8), ("0152-chikorita.png", 128u8), ("1025-pecharunt.png", 224u8)]
+        {
             zw.start_file(name, opts).unwrap();
             zw.write_all(&make_png(shade)).unwrap();
         }

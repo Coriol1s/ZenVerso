@@ -144,6 +144,8 @@ pub struct BookBasketScreen {
     job_ctrl: Option<JobControl>,
     cancel_btn: Button,
     job_sheet: Option<Sheet>,
+    last_drawn_phase: String,
+    last_drawn_pct: u64,
     last_report: Option<String>,
 }
 
@@ -186,6 +188,8 @@ impl BookBasketScreen {
             job_ctrl: None,
             cancel_btn: Button::new("Cancel", ButtonKind::Secondary),
             job_sheet: None,
+            last_drawn_phase: String::new(),
+            last_drawn_pct: 0,
             last_report: None,
         };
         this.rebuild(t);
@@ -250,11 +254,13 @@ impl BookBasketScreen {
         work: impl FnOnce(JobControl) -> Done + Send + 'static,
     ) {
         let title = title.into();
-        let ctrl = JobControl::new(initial_phase);
+        let waker = self.waker.clone();
+        let ctrl = JobControl::with_waker(initial_phase, waker.clone());
         let worker_ctrl = ctrl.clone();
         let wifi = self.store.wifi();
-        let waker = self.waker.clone();
         self.job_ctrl = Some(ctrl);
+        self.last_drawn_phase = initial_phase.to_owned();
+        self.last_drawn_pct = 0;
         let sheet = Sheet::open(title, t.mm(64.0).min(self.screen.h * 2 / 3), self.screen, t);
         let c = sheet.content(t);
         let btn_w = (c.w / 2).max(t.mm(34.0)).min(c.w);
@@ -813,8 +819,12 @@ impl BookBasketScreen {
                 items.push(Item::Note);
                 let first = &obs.fingerprint[..32.min(obs.fingerprint.len())];
                 let second = if obs.fingerprint.len() > 32 { &obs.fingerprint[32..] } else { "" };
-                rows.push(Row::new("SHA-256 public key (SPKI)").sub(format!("{first}\n{second}")).dim());
+                rows.push(Row::new("SHA-256 public key (1/2)").sub(first).dim());
                 items.push(Item::Note);
+                if !second.is_empty() {
+                    rows.push(Row::new("SHA-256 public key (2/2)").sub(second).dim());
+                    items.push(Item::Note);
+                }
                 rows.push(
                     Row::new("Trust and remember key")
                         .sub("Re-verifies this exact key before saving; future connections require it")
@@ -1397,16 +1407,29 @@ impl Screen for BookBasketScreen {
 
     fn on_background(&mut self, cx: &mut EventCx) {
         let Some(done) = self.job.as_ref().and_then(Job::take) else {
-            // While running, repaint periodically if progress changed.
-            if self.job.is_some() {
-                cx.redraw();
+            if let Some(ctrl) = &self.job_ctrl {
+                let prog = ctrl.snapshot();
+                let pct =
+                    if prog.total > 0 { ((prog.bytes.saturating_mul(10) / prog.total.max(1)).min(10)) * 10 } else { 0 };
+                if prog.phase != self.last_drawn_phase || pct != self.last_drawn_pct {
+                    self.last_drawn_phase = prog.phase;
+                    self.last_drawn_pct = pct;
+                    cx.redraw();
+                }
             }
             return;
         };
         self.job = None;
         self.job_ctrl = None;
         self.job_sheet = None;
+        self.last_drawn_phase.clear();
+        self.last_drawn_pct = 0;
         let t = cx.theme;
+
+        let is_tls_err = |msg: &str| {
+            let lower = msg.to_ascii_lowercase();
+            lower.contains("tls") || lower.contains("certificate") || lower.contains("pin")
+        };
 
         match done {
             Done::Check(Ok(res)) => {
@@ -1450,8 +1473,7 @@ impl Screen for BookBasketScreen {
             Done::Search(Err(e)) => {
                 let msg = failed(&e);
                 cx.toast(format!("Search failed: {msg}"), None);
-                let lower = msg.to_ascii_lowercase();
-                if lower.contains("tls") || lower.contains("certificate") || lower.contains("pin") {
+                if is_tls_err(&msg) && *self.view() != View::ConnectionSetup {
                     self.push_view(View::ConnectionSetup, t);
                 }
             }
@@ -1461,7 +1483,11 @@ impl Screen for BookBasketScreen {
                 self.rebuild(t);
             }
             Done::Providers(Err(e)) => {
-                cx.toast(format!("Provider refresh failed: {}", failed(&e)), None);
+                let msg = failed(&e);
+                cx.toast(format!("Provider refresh failed: {msg}"), None);
+                if is_tls_err(&msg) && *self.view() != View::ConnectionSetup {
+                    self.push_view(View::ConnectionSetup, t);
+                }
             }
             Done::DownloadOne(book, Ok(res)) => {
                 self.history = bookbasket::read_history(&self.store);
@@ -1472,7 +1498,11 @@ impl Screen for BookBasketScreen {
             }
             Done::DownloadOne(_book, Err(e)) => {
                 self.history = bookbasket::read_history(&self.store);
-                cx.toast(format!("Download failed: {}", failed(&e)), None);
+                let msg = failed(&e);
+                cx.toast(format!("Download failed: {msg}"), None);
+                if is_tls_err(&msg) && *self.view() != View::ConnectionSetup {
+                    self.push_view(View::ConnectionSetup, t);
+                }
             }
             Done::QueueStep { result, mut remaining, mut completed, mut existing, total } => {
                 self.history = bookbasket::read_history(&self.store);

@@ -130,7 +130,10 @@ impl Screen for Reader {
         }
         // These views paint the whole canvas. Keep the pill hit areas and
         // shared notices up to date even when the page is hidden.
-        if !matches!(self.overlay, Overlay::Contents(_) | Overlay::Pages(_) | Overlay::Search(_) | Overlay::Highlights(_)) {
+        if !matches!(
+            self.overlay,
+            Overlay::Contents(_) | Overlay::Pages(_) | Overlay::Search(_) | Overlay::Highlights(_)
+        ) {
             self.draw_page(cx);
         }
         self.back_rect = Rect::default();
@@ -494,7 +497,7 @@ impl Screen for Reader {
         match &mut self.overlay {
             Overlay::Lookup(lookup) => lookup.on_text_input(input, cx),
             Overlay::FloatDict(card) => card.on_text_input(input, cx),
-            Overlay::WordReview(_) => {
+            Overlay::WordReview(_) | Overlay::XRay(_) => {
                 if matches!(input, crate::platform::TextInput::Dismiss) {
                     self.overlay = Overlay::None;
                     cx.redraw();

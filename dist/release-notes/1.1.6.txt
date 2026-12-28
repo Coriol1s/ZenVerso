@@ -1,0 +1,30 @@
+ZenVerso 1.1.6 — Full Plugin Quality & Reliability Audit
+
+Fixes and polish across all 10 native ported plugins:
+
+FloatDict & Word Review
+- Fixed oversized dictionary text (migrated legacy 20pt KOReader scale to Verso's 9pt reading scale) and added height clamping + blank-card fallback so definitions fit cleanly on one page without excessive scrolling.
+- Fixed blank cards in Kobo, KoboCompact, and Kindle popup styles (valid italic span merging, preserved button/crumb press states, all 7 header actions fitting in KoboCompact, tightened Kindle top/bottom bar padding).
+- Wired multi-word dictionary selection snapping (`book_units`) into reader lookup and fixed Flashcards pagination controls in Word Review.
+
+BookBasket (IRCHighway)
+- Fixed UTF-8 decode failures on Latin-1 IRC replies using a persistent lossy line reader, answered server PING/CTCP VERSION keepalives during search/download, and prevented Kindle sleep during transfers.
+- Handled unquoted spaces in DCC SEND filenames, channel errors (KICK/404/442/439), queue/no-match notices, fast-fail TLS certificate errors with direct Connection Setup jump, and two-line SHA-256 fingerprint display.
+
+Z-Library & Anna's Archive
+- Fixed sign-out persistence (no longer re-imported from KOReader on restart), auto-saved session cookies after email/password login, domain rotation on HTTP 3xx/403/5xx/HTML, and richer synopsis/metadata enrichment.
+- Fixed background job isolation so switching tabs never drops active downloads, added booklist back navigation, raw password entry, and improved Anna's Archive partner/slow download link fallback and UTF-8 HTML parsing.
+
+Rakuyomi (Manga)
+- Fixed FAT32 colon-in-ID bug (`rakuyomi-` IDs) so chapters save reading position and close cleanly on Kindle.
+- Fixed MangaDex dataSaver fallback, multi-page chapter feed fetching, image magic-byte validation, Suwayomi error handling & category pagination, download deduplication, and search pagination reset.
+
+Kindle Virtual Library
+- Protected native Kindle books in `/mnt/us/documents/` from batch selection, moving, or deletion.
+- Moved thumbnail cover caching and imported-file detection onto the background scan thread, guarded uncached KFX opens from Home/Pinned, and hardened read-only SQLite parsing.
+
+Bookends, Sleep Screen, X-Ray & FileSync
+- Bookends: confined bars and chapter ticks strictly to header/footer bands, centered TopCenter/BottomCenter anchors cleanly, fixed 100% progress on the final page, and prevented double-drawing over stock bars.
+- Sleep Screen: fixed finished-book 100% progress, taller multi-line footers with higher progress-bar contrast, folder fallback matching discovery, and upright Landscape cover+overlay compositing.
+- X-Ray: closed spoiler leaks on chapter 0 and mixed-case alias gates, upgraded the in-reader popup to top-aligned paginated text so metadata and long updates never clip, and fixed empty-tab and dismiss handling.
+- FileSync: streamed downloads with RFC 5987 filenames, atomic upload temp files with cleanup guards, HTTP 100-Continue support, offline IP check (no bogus 127.0.0.1 QR), and iPad Safari download compatibility.

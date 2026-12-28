@@ -398,7 +398,8 @@ impl Screen for Books {
             }
             if self.selection.is_none() && !self.is_home() {
                 let known = self.states_loaded || state.is_some();
-                let unread = known && state.is_none_or(|s| s.last_opened == 0 && !s.finished && s.position.0.is_empty());
+                let unread =
+                    known && state.is_none_or(|s| s.last_opened == 0 && !s.finished && s.position.0.is_empty());
                 let changed = state.is_some_and(|s| s.last_opened > 0 && book.stamp.modified_secs > s.last_opened);
                 let unread = unread || (changed && self.zen.as_ref().is_some_and(|z| z.updated_new()));
                 self.draw_marks(cx, book, cover, unread);
@@ -429,7 +430,11 @@ impl Screen for Books {
             cx.line(&book.metadata.title, title_style, Rect::new(cell.x, y, cell.w, title_h), HAlign::Left);
             let authors = Rect::new(cell.x, y + title_h, cell.w, t.mm(3.2));
             cx.line(&book.metadata.authors, t.caption.gray(INK2), authors, HAlign::Left);
-            if !self.is_home() && self.selection.is_some() && !crate::library::format::is_store_book(&book.path) {
+            if !self.is_home()
+                && self.selection.is_some()
+                && !crate::zen::kindle_lib::is_kindle_book_id(&book.id)
+                && !crate::library::format::is_store_book(&book.path)
+            {
                 self.draw_tick(cx, Target::Book(book.id.clone()), cell, cover);
             }
         }
@@ -619,7 +624,8 @@ impl Screen for Books {
                 || !self.pending_deletes.is_empty()
                 || self.stats_reset.is_some()
                 || self.updates.checking()
-                || self.search.as_ref().is_some_and(|s| s.debounce_at.is_some()),
+                || self.search.as_ref().is_some_and(|s| s.debounce_at.is_some())
+                || self.zen.as_ref().is_some_and(|z| z.kindle_busy()),
             Screen::busy,
         )
     }

@@ -4,7 +4,7 @@
 use crate::net::Client;
 use crate::store::Store;
 use crate::zen::{host, sources};
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -14,12 +14,8 @@ const BOOK_LIMIT: u64 = 256 * 1024 * 1024;
 const CONFIG_FILE: &str = "zen-annas.json";
 const BROWSER_UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0";
 
-pub const DEFAULT_MIRRORS: [&str; 4] = [
-    "https://annas-archive.gd",
-    "https://annas-archive.gl",
-    "https://annas-archive.pk",
-    "https://annas-archive.org",
-];
+pub const DEFAULT_MIRRORS: [&str; 4] =
+    ["https://annas-archive.gd", "https://annas-archive.gl", "https://annas-archive.pk", "https://annas-archive.org"];
 
 pub const LANGUAGES: [(&str, &str); 8] = [
     ("", "Any language"),
@@ -32,14 +28,8 @@ pub const LANGUAGES: [(&str, &str); 8] = [
     ("zh", "Chinese"),
 ];
 
-pub const FORMATS: [(&str, &str); 6] = [
-    ("", "Any format"),
-    ("epub", "EPUB"),
-    ("pdf", "PDF"),
-    ("mobi", "MOBI"),
-    ("azw3", "AZW3"),
-    ("cbz", "CBZ"),
-];
+pub const FORMATS: [(&str, &str); 6] =
+    [("", "Any format"), ("epub", "EPUB"), ("pdf", "PDF"), ("mobi", "MOBI"), ("azw3", "AZW3"), ("cbz", "CBZ")];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -91,6 +81,8 @@ pub struct AnnasConfig {
     pub language: String,
     pub format: String,
     pub sort: SortOrder,
+    #[serde(default)]
+    pub koreader_imported: bool,
 }
 
 impl Default for AnnasConfig {
@@ -102,6 +94,7 @@ impl Default for AnnasConfig {
             language: String::new(),
             format: "epub".to_owned(),
             sort: SortOrder::Relevant,
+            koreader_imported: false,
         }
     }
 }
@@ -117,11 +110,27 @@ impl AnnasConfig {
         if cfg.mirrors.is_empty() {
             cfg.mirrors = DEFAULT_MIRRORS.iter().map(|s| (*s).to_owned()).collect();
         }
-        if cfg.supporter_key.is_empty()
-            && let Some(key) = import_key_from_koreader(&host::home(store))
-        {
-            cfg.supporter_key = key;
-            let _ = cfg.save(store);
+        if cfg.supporter_key.is_empty() && !cfg.koreader_imported {
+            let mut roots = vec![host::home(store)];
+            if let Some(ko) = host::koreader()
+                && !roots.contains(&ko)
+            {
+                roots.push(ko);
+            }
+            if let Some(storage) = crate::store::storage_root() {
+                let ko = storage.join("koreader");
+                if !roots.contains(&ko) {
+                    roots.push(ko);
+                }
+            }
+            for root in roots {
+                if let Some(key) = import_key_from_koreader(&root) {
+                    cfg.supporter_key = key;
+                    cfg.koreader_imported = true;
+                    let _ = cfg.save(store);
+                    break;
+                }
+            }
         }
         cfg.active_mirror %= cfg.mirrors.len();
         cfg
@@ -188,7 +197,7 @@ impl SearchResult {
     }
 }
 
-fn normalize_mirror(raw: &str) -> String {
+pub fn normalize_mirror(raw: &str) -> String {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         return DEFAULT_MIRRORS[0].to_owned();
@@ -248,9 +257,9 @@ pub fn search(cfg: &AnnasConfig, query: &str) -> Result<(Vec<SearchResult>, Stri
     bail!("Anna's Archive search failed ({last_err})")
 }
 
-/// Resolves a direct download URL for `md5` (via fast_download API when a
-/// supporter key is present, else scraping `/md5/<hash>`), downloads the file,
-/// and saves it atomically into `dir`.
+/// Resolves direct download candidates for `md5` (via fast_download API when a
+/// supporter key is present, then trying every candidate on `/md5/<hash>`),
+/// downloads the first valid book file, and saves it atomically into `dir`.
 pub fn download(cfg: &AnnasConfig, item: &SearchResult, dir: &Path) -> Result<PathBuf> {
     ensure!(is_md5(&item.md5), "invalid MD5 hash");
     let ext = if item.format.is_empty() { "epub" } else { &item.format };
@@ -270,23 +279,74 @@ pub fn download(cfg: &AnnasConfig, item: &SearchResult, dir: &Path) -> Result<Pa
         cfg.ordered_mirrors()
     };
 
-    let url = if !cfg.supporter_key.trim().is_empty() {
-        resolve_fast_download(&mirrors, &item.md5, cfg.supporter_key.trim())
-            .or_else(|_| resolve_md5_page(&mirrors, &item.md5))?
-    } else {
-        resolve_md5_page(&mirrors, &item.md5)?
-    };
+    let mut urls = Vec::new();
+    let mut fast_err: Option<String> = None;
+    if !cfg.supporter_key.trim().is_empty() {
+        match resolve_fast_download(&mirrors, &item.md5, cfg.supporter_key.trim()) {
+            Ok(dl) => urls.push(dl),
+            Err(e) => fast_err = Some(e.to_string()),
+        }
+    }
+    let page_res = resolve_md5_candidates(&mirrors, &item.md5);
+    match page_res {
+        Ok(found) => {
+            for u in found {
+                if !urls.contains(&u) {
+                    urls.push(u);
+                }
+            }
+        }
+        Err(e) if urls.is_empty() => {
+            if let Some(fe) = fast_err {
+                bail!("{fe}; fallback failed ({e})");
+            }
+            return Err(e);
+        }
+        Err(_) => {}
+    }
+    ensure!(!urls.is_empty(), "no downloadable links found for this book");
 
     // Some partner download endpoints hand off to HTTP or external hosts.
     let dl_client = Client::named(BROWSER_UA, Duration::from_secs(20), Duration::from_secs(600), false);
-    let ans = dl_client.get_headers_follow(&url, &[], BOOK_LIMIT).map_err(|e| anyhow!("{e}"))?;
-    ensure!(ans.status < 400 && !ans.body.is_empty(), "download server returned HTTP {}", ans.status);
-    if looks_like_html(&ans.body) {
-        bail!("mirror returned a web page or challenge instead of the book file; add a supporter key or try another mirror");
+    let mut last_err = String::from("mirror returned a web page or challenge instead of the book file");
+    for candidate in urls {
+        let ans = match dl_client.get_headers_follow(&candidate, &[], BOOK_LIMIT) {
+            Ok(a) if a.status < 400 && !a.body.is_empty() => a,
+            Ok(a) => {
+                last_err = format!("download server returned HTTP {}", a.status);
+                continue;
+            }
+            Err(e) => {
+                last_err = e.to_string();
+                continue;
+            }
+        };
+        if looks_like_html(&ans.body) {
+            // Partner landing pages (e.g. libgen/library.lol) often contain a direct GET link.
+            let html = String::from_utf8_lossy(&ans.body);
+            if !looks_like_challenge(&html)
+                && let Some(direct) = extract_direct_file_link(&html)
+                && direct != candidate
+                && let Ok(inner) = dl_client.get_headers_follow(&direct, &[], BOOK_LIMIT)
+                && inner.status < 400
+                && !inner.body.is_empty()
+                && !looks_like_html(&inner.body)
+            {
+                crate::store::atomic_bytes(&to, &inner.body)?;
+                sources::mark_arrived();
+                return Ok(to);
+            }
+            last_err = "mirror returned a web page or challenge instead of the book file; add a supporter key or try another mirror".to_owned();
+            continue;
+        }
+        crate::store::atomic_bytes(&to, &ans.body)?;
+        sources::mark_arrived();
+        return Ok(to);
     }
-    crate::store::atomic_bytes(&to, &ans.body)?;
-    sources::mark_arrived();
-    Ok(to)
+    if let Some(fe) = fast_err {
+        bail!("{fe}; {last_err}");
+    }
+    bail!("{last_err}")
 }
 
 fn resolve_fast_download(mirrors: &[String], md5: &str, key: &str) -> Result<String> {
@@ -298,7 +358,8 @@ fn resolve_fast_download(mirrors: &[String], md5: &str, key: &str) -> Result<Str
         match c.get_answer(&url, &[("Accept", "application/json")], REPLY_LIMIT) {
             Ok(ans) if ans.status < 400 => {
                 if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&ans.body) {
-                    if let Some(dl) = val.get("download_url").and_then(|v| v.as_str()).filter(|s| s.starts_with("http")) {
+                    if let Some(dl) = val.get("download_url").and_then(|v| v.as_str()).filter(|s| s.starts_with("http"))
+                    {
                         return Ok(dl.to_owned());
                     }
                     if let Some(err) = val.get("error").and_then(|v| v.as_str()) {
@@ -313,9 +374,10 @@ fn resolve_fast_download(mirrors: &[String], md5: &str, key: &str) -> Result<Str
     bail!("Anna's Archive fast download failed: {last_err}")
 }
 
-fn resolve_md5_page(mirrors: &[String], md5: &str) -> Result<String> {
+fn resolve_md5_candidates(mirrors: &[String], md5: &str) -> Result<Vec<String>> {
     let c = client();
     let mut last_err = String::from("no download links found");
+    let mut resolved = Vec::new();
     for mirror in mirrors {
         let page_url = format!("{mirror}/md5/{md5}");
         let ans = match c.get_headers_follow(&page_url, &[("Accept", "text/html")], REPLY_LIMIT) {
@@ -337,22 +399,29 @@ fn resolve_md5_page(mirrors: &[String], md5: &str) -> Result<String> {
         let candidates = extract_download_links(&html, mirror);
         for candidate in candidates {
             if candidate.contains("/slow_download/") {
-                // Fetch the slow-download page once to see if it yields a direct link without a challenge.
                 if let Ok(slow) = c.get_headers_follow(&candidate, &[("Accept", "text/html")], REPLY_LIMIT)
                     && slow.status < 400
                 {
                     let slow_html = String::from_utf8_lossy(&slow.body);
                     if !looks_like_challenge(&slow_html)
                         && let Some(direct) = extract_direct_file_link(&slow_html)
+                        && !resolved.contains(&direct)
                     {
-                        return Ok(direct);
+                        resolved.push(direct);
                     }
                 }
-            } else {
-                return Ok(candidate);
+            } else if !resolved.contains(&candidate) {
+                resolved.push(candidate);
+            }
+            if resolved.len() >= 6 {
+                break;
             }
         }
-        last_err = format!("no open direct link on {mirror}; add a supporter key in Anna's settings for fast downloads");
+        if !resolved.is_empty() {
+            return Ok(resolved);
+        }
+        last_err =
+            format!("no open direct link on {mirror}; add a supporter key in Anna's settings for fast downloads");
     }
     bail!("{last_err}")
 }
@@ -376,6 +445,22 @@ pub fn is_md5(s: &str) -> bool {
     s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn ceil_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx < s.len() && !s.is_char_boundary(idx) {
+        idx += 1;
+    }
+    idx
+}
+
 /// Parses Anna's Archive `/search` HTML into `SearchResult` items.
 /// Handles both live DOM cards and HTML-commented lazy result blocks.
 pub fn parse_search_html(html: &str, mirror: &str) -> Vec<SearchResult> {
@@ -386,32 +471,35 @@ pub fn parse_search_html(html: &str, mirror: &str) -> Vec<SearchResult> {
     let mut cursor = 0usize;
     while let Some(pos) = unwrapped[cursor..].find("/md5/") {
         let start = cursor + pos + 5;
-        let Some(hash) = unwrapped.get(start..start + 32) else { break };
-        cursor = start + 1;
+        let hash_end = start + 32;
+        cursor = ceil_char_boundary(&unwrapped, start + 1);
+        let Some(hash) = unwrapped.get(start..hash_end) else {
+            if hash_end > unwrapped.len() {
+                break;
+            }
+            continue;
+        };
         if !is_md5(hash) {
             continue;
         }
         let md5 = hash.to_ascii_lowercase();
-        if !seen.insert(md5.clone()) {
+        if seen.contains(&md5) {
             continue;
         }
         // Advance past the closing `>` of the `<a href="/md5/...">` tag itself.
-        let body_start = unwrapped[start + 32..]
-            .find('>')
-            .map(|rel| start + 32 + rel + 1)
-            .unwrap_or(start + 32);
-        let win_end = (body_start + 2600).min(unwrapped.len());
+        let body_start = unwrapped[hash_end..].find('>').map(|rel| hash_end + rel + 1).unwrap_or(hash_end);
+        let win_end = floor_char_boundary(&unwrapped, body_start.saturating_add(2600));
         // Clip at next `/md5/` result card so fields don't bleed across books.
-        let next_card = unwrapped[body_start..win_end]
-            .find("/md5/")
-            .map(|rel| body_start + rel)
-            .unwrap_or(win_end);
+        let next_card = unwrapped[body_start..win_end].find("/md5/").map(|rel| body_start + rel).unwrap_or(win_end);
         let snippet = &unwrapped[body_start..next_card];
         let texts = extract_text_chunks(snippet);
         let (title, author, format, size, language, year) = classify_card_texts(&texts);
         if title.is_empty() {
+            // Cover-image anchor `<a href="/md5/..."><img .../></a>` carries no text;
+            // leave `md5` out of `seen` so the sibling title anchor parses this book!
             continue;
         }
+        seen.insert(md5.clone());
         results.push(SearchResult { md5, title, author, format, size, language, year, mirror: mirror.to_owned() });
         if results.len() >= 30 {
             break;
@@ -420,11 +508,32 @@ pub fn parse_search_html(html: &str, mirror: &str) -> Vec<SearchResult> {
     results
 }
 
+fn strip_tag_blocks(html: &str, tag: &str) -> String {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let low = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    let mut cursor = 0usize;
+    while let Some(pos) = low[cursor..].find(&open) {
+        let start = cursor + pos;
+        out.push_str(&html[cursor..start]);
+        if let Some(end_rel) = low[start..].find(&close) {
+            cursor = start + end_rel + close.len();
+        } else {
+            cursor = html.len();
+            break;
+        }
+    }
+    out.push_str(&html[cursor..]);
+    out
+}
+
 fn extract_text_chunks(html: &str) -> Vec<String> {
+    let cleaned = strip_tag_blocks(&strip_tag_blocks(html, "script"), "style");
     let mut chunks = Vec::new();
     let mut in_tag = false;
     let mut cur = String::new();
-    for ch in html.chars() {
+    for ch in cleaned.chars() {
         match ch {
             '<' => {
                 if !in_tag {
@@ -471,9 +580,14 @@ fn classify_card_texts(chunks: &[String]) -> (String, String, String, String, St
             for part in s.split(['·', ',']) {
                 let p = part.trim();
                 let low = p.to_ascii_lowercase();
-                if format.is_empty() && matches!(low.as_str(), "epub" | "pdf" | "mobi" | "azw3" | "fb2" | "cbz" | "cbr" | "djvu") {
+                if format.is_empty()
+                    && matches!(low.as_str(), "epub" | "pdf" | "mobi" | "azw3" | "fb2" | "cbz" | "cbr" | "djvu")
+                {
                     format = low;
-                } else if size.is_empty() && (low.ends_with("mb") || low.ends_with("kb") || low.ends_with("gb")) && p.len() <= 14 {
+                } else if size.is_empty()
+                    && (low.ends_with("mb") || low.ends_with("kb") || low.ends_with("gb"))
+                    && p.len() <= 14
+                {
                     size = p.to_owned();
                 } else if language.is_empty() && p.contains('[') && p.contains(']') && p.len() <= 28 {
                     language = p.to_owned();
@@ -497,8 +611,9 @@ fn classify_card_texts(chunks: &[String]) -> (String, String, String, String, St
 }
 
 pub fn extract_download_links(html: &str, mirror: &str) -> Vec<String> {
-    let mut direct = Vec::new();
+    let mut direct_files = Vec::new();
     let mut slow = Vec::new();
+    let mut partner_pages = Vec::new();
     let mut cursor = 0usize;
     while let Some(pos) = html[cursor..].find("href=") {
         let start = cursor + pos + 5;
@@ -517,20 +632,25 @@ pub fn extract_download_links(html: &str, mirror: &str) -> Vec<String> {
             if !slow.contains(&full) {
                 slow.push(full);
             }
-        } else if (href.starts_with("https://") || href.starts_with("http://"))
-            && (href.contains("ipfs")
-                || href.contains("library.lol")
-                || href.contains("libgen")
-                || href.ends_with(".epub")
-                || href.ends_with(".pdf")
-                || href.ends_with(".mobi"))
-            && !direct.contains(&href)
-        {
-            direct.push(href);
+        } else if href.starts_with("https://") || href.starts_with("http://") {
+            let low = href.to_ascii_lowercase();
+            if low.ends_with(".epub")
+                || low.ends_with(".pdf")
+                || low.ends_with(".mobi")
+                || low.ends_with(".cbz")
+                || low.contains("ipfs")
+            {
+                if !direct_files.contains(&href) {
+                    direct_files.push(href);
+                }
+            } else if (low.contains("library.lol") || low.contains("libgen")) && !partner_pages.contains(&href) {
+                partner_pages.push(href);
+            }
         }
     }
-    direct.extend(slow);
-    direct
+    direct_files.extend(slow);
+    direct_files.extend(partner_pages);
+    direct_files
 }
 
 fn extract_direct_file_link(html: &str) -> Option<String> {
@@ -578,13 +698,45 @@ fn import_key_from_koreader(ko_home: &Path) -> Option<String> {
         ko_home.join("settings/annas.lua"),
         ko_home.join("settings/annas_archive.json"),
         ko_home.join("plugins/annasarchive.koplugin/config.json"),
+        ko_home.join("plugins/annasarchive.koplugin/settings.lua"),
     ];
     for path in candidates {
         let Ok(raw) = std::fs::read_to_string(&path) else { continue };
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-            for key in ["supporter_key", "api_key", "secret_key", "key"] {
-                if let Some(s) = val.get(key).and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
-                    return Some(s.trim().to_owned());
+        if let Some(key) = parse_imported_key(&raw) {
+            return Some(key);
+        }
+    }
+    None
+}
+
+fn parse_imported_key(raw: &str) -> Option<String> {
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) {
+        for key in ["supporter_key", "api_key", "secret_key", "key"] {
+            if let Some(s) = val.get(key).and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                return Some(s.trim().to_owned());
+            }
+        }
+    }
+    for line in raw.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("--") {
+            continue;
+        }
+        for key in ["supporter_key", "api_key", "secret_key", "key"] {
+            for pat in [format!("[\"{key}\"]"), format!("['{key}']"), key.to_owned()] {
+                if let Some(pos) = trimmed.find(&pat) {
+                    let after = trimmed[pos + pat.len()..].trim_start();
+                    if let Some(rest) = after.strip_prefix('=') {
+                        let rest = rest.trim_start();
+                        if let Some(q) = rest.chars().next().filter(|c| *c == '"' || *c == '\'')
+                            && let Some(end) = rest[1..].find(q)
+                        {
+                            let val = rest[1..1 + end].trim();
+                            if !val.is_empty() {
+                                return Some(val.to_owned());
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -646,5 +798,31 @@ mod tests {
         let ordered = cfg.ordered_mirrors();
         assert_eq!(ordered[0], DEFAULT_MIRRORS[2]);
         assert_eq!(ordered[3], DEFAULT_MIRRORS[1]);
+    }
+
+    #[test]
+    fn handles_cover_anchor_before_title_utf8_boundaries_and_lua_key_import() {
+        // Multi-byte UTF-8 ("·" = 2 bytes) padding crossing the 2600-byte window must never panic,
+        // and an empty cover link `<a href="/md5/..."><img/></a>` must not drop the real title card.
+        let pad = "· ".repeat(1400);
+        let html = format!(
+            r#"<div>
+                 <a href="/md5/0123456789abcdef0123456789abcdef"><img src="cover.jpg"/></a>
+                 <a href="/md5/0123456789abcdef0123456789abcdef">
+                   <script>var ignored = "noise";</script>
+                   <div>English [en] · EPUB · 2.1MB · 2024</div>
+                   <h3>The Left Hand of Darkness</h3>
+                   <div>Ursula K. Le Guin</div>
+                   <p>{pad}</p>
+                 </a>
+               </div>"#
+        );
+        let items = parse_search_html(&html, "https://annas-archive.gd");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "The Left Hand of Darkness");
+        assert_eq!(items[0].author, "Ursula K. Le Guin");
+
+        let lua = "-- [\"secret_key\"] = \"commented\"\nreturn {\n  [\"secret_key\"] = \"anna-live-key\",\n}\n";
+        assert_eq!(parse_imported_key(lua).as_deref(), Some("anna-live-key"));
     }
 }

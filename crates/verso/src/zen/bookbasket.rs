@@ -257,18 +257,32 @@ pub struct Progress {
 pub struct JobControl {
     cancelled: Arc<AtomicBool>,
     progress: Arc<Mutex<Progress>>,
+    waker: Option<crate::platform::Waker>,
 }
 
 impl JobControl {
+    #[cfg(test)]
     pub fn new(initial_phase: &str) -> Self {
         Self {
             cancelled: Arc::new(AtomicBool::new(false)),
             progress: Arc::new(Mutex::new(Progress { phase: initial_phase.to_owned(), bytes: 0, total: 0 })),
+            waker: None,
+        }
+    }
+
+    pub fn with_waker(initial_phase: &str, waker: crate::platform::Waker) -> Self {
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            progress: Arc::new(Mutex::new(Progress { phase: initial_phase.to_owned(), bytes: 0, total: 0 })),
+            waker: Some(waker),
         }
     }
 
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
+        if let Some(w) = &self.waker {
+            w.wake();
+        }
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -281,6 +295,10 @@ impl JobControl {
             p.bytes = 0;
             p.total = 0;
         }
+        let _ = crate::platform::awake::postpone_sleep();
+        if let Some(w) = &self.waker {
+            w.wake();
+        }
     }
 
     pub fn set_transfer(&self, phase: impl Into<String>, bytes: u64, total: u64) {
@@ -288,6 +306,9 @@ impl JobControl {
             p.phase = phase.into();
             p.bytes = bytes;
             p.total = total;
+        }
+        if let Some(w) = &self.waker {
+            w.wake();
         }
     }
 
@@ -300,7 +321,11 @@ impl JobControl {
             bail!("Operation cancelled");
         }
         if Instant::now() >= deadline {
-            bail!("Operation timed out");
+            let phase = self.snapshot().phase;
+            if phase.is_empty() {
+                bail!("Operation timed out");
+            }
+            bail!("Operation timed out ({phase})");
         }
         Ok(())
     }
@@ -793,24 +818,55 @@ fn preferred_routes(cfg: &BookBasketConfig) -> Vec<Ipv4Addr> {
     out
 }
 
+fn is_tls_trust_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("invalid peer certificate")
+        || lower.contains("unknownissuer")
+        || lower.contains("notvalidforname")
+        || lower.contains("public key pin mismatch")
+        || lower.contains("certificate is not currently valid")
+        || lower.contains("certificate parse failed")
+}
+
 fn dial_tls_endpoint(
     ip: Ipv4Addr,
     port: u16,
     server_name: &str,
     tls_cfg: Arc<ClientConfig>,
     connect_timeout: Duration,
+    ctrl: &JobControl,
+    deadline: Instant,
 ) -> Result<StreamOwned<ClientConnection, TcpStream>> {
+    ctrl.check(deadline)?;
+    let rem = deadline.saturating_duration_since(Instant::now());
     let addr = SocketAddr::new(IpAddr::V4(ip), port);
-    let tcp = TcpStream::connect_timeout(&addr, connect_timeout)
+    let tcp = TcpStream::connect_timeout(&addr, connect_timeout.min(rem).max(Duration::from_millis(500)))
         .with_context(|| format!("TCP connection to {addr} failed"))?;
-    tcp.set_read_timeout(Some(Duration::from_secs(12)))?;
-    tcp.set_write_timeout(Some(Duration::from_secs(12)))?;
+    tcp.set_read_timeout(Some(Duration::from_millis(500)))?;
+    tcp.set_write_timeout(Some(Duration::from_millis(500)))?;
     let name = ServerName::try_from(server_name.to_owned()).map_err(|_| anyhow!("invalid TLS server name"))?;
     let conn = ClientConnection::new(tls_cfg, name).context("TLS client init failed")?;
     let mut stream = StreamOwned::new(conn, tcp);
+    let handshake_deadline = deadline.min(Instant::now() + Duration::from_secs(10));
     while stream.conn.is_handshaking() {
-        stream.conn.complete_io(&mut stream.sock).with_context(|| format!("TLS handshake with {addr} failed"))?;
+        ctrl.check(deadline)?;
+        if Instant::now() >= handshake_deadline {
+            bail!("TLS handshake with {addr} timed out");
+        }
+        match stream.conn.complete_io(&mut stream.sock) {
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(e) => return Err(anyhow!("TLS handshake with {addr} failed: {e}")),
+        }
     }
+    let _ = stream.sock.set_write_timeout(Some(Duration::from_secs(12)));
     Ok(stream)
 }
 
@@ -826,7 +882,12 @@ pub fn probe_server_key(store: &Store, cfg: &BookBasketConfig, ctrl: &JobControl
     let mut failures = Vec::new();
 
     for round in 0..3 {
-        ctrl.check(deadline)?;
+        if let Err(e) = ctrl.check(deadline) {
+            if !ctrl.is_cancelled() && !failures.is_empty() {
+                bail!("Certificate inspection timed out: {}", failures.join("; "));
+            }
+            return Err(e);
+        }
         if round > 0 {
             ctrl.set_phase("Retrying certificate discovery");
             ctrl.sleep_cancellable(Duration::from_secs(2), deadline)?;
@@ -840,7 +901,12 @@ pub fn probe_server_key(store: &Store, cfg: &BookBasketConfig, ctrl: &JobControl
             routes.push((hint, "historical IPv4 hint"));
         }
         for (ip, source) in routes {
-            ctrl.check(deadline)?;
+            if let Err(e) = ctrl.check(deadline) {
+                if !ctrl.is_cancelled() && !failures.is_empty() {
+                    bail!("Certificate inspection timed out: {}", failures.join("; "));
+                }
+                return Err(e);
+            }
             ctrl.set_phase(format!("Inspecting server certificate ({source})"));
             let provider = Arc::new(rustls::crypto::ring::default_provider());
             let observed = Arc::new(Mutex::new(None));
@@ -853,7 +919,7 @@ pub fn probe_server_key(store: &Store, cfg: &BookBasketConfig, ctrl: &JobControl
                     .with_custom_certificate_verifier(verifier)
                     .with_no_client_auth(),
             );
-            match dial_tls_endpoint(ip, IRC_PORT, IRC_HOST, tls_cfg, Duration::from_secs(8)) {
+            match dial_tls_endpoint(ip, IRC_PORT, IRC_HOST, tls_cfg, Duration::from_secs(7), ctrl, deadline) {
                 Ok(_stream) => {
                     ctrl.check(deadline)?;
                     let info = observed
@@ -876,7 +942,12 @@ pub fn probe_server_key(store: &Store, cfg: &BookBasketConfig, ctrl: &JobControl
                     crate::store::atomic_bytes(&store.root().join(KEY_OBS_FILE), &bytes)?;
                     return Ok(obs);
                 }
-                Err(e) => failures.push(format!("{ip} ({source}): {e}")),
+                Err(e) => {
+                    if ctrl.is_cancelled() {
+                        return Err(e);
+                    }
+                    failures.push(format!("{ip} ({source}): {e}"));
+                }
             }
         }
     }
@@ -915,7 +986,7 @@ pub fn approve_server_key(store: &Store, obs: &KeyObservation, ctrl: &JobControl
     cfg.tls_pin = saved.fingerprint.to_ascii_lowercase();
     ctrl.set_phase("Checking the selected key again");
     let tls_cfg = tls_client_config(&cfg)?;
-    let _stream = dial_tls_endpoint(ip, IRC_PORT, IRC_HOST, tls_cfg, Duration::from_secs(12))?;
+    let _stream = dial_tls_endpoint(ip, IRC_PORT, IRC_HOST, tls_cfg, Duration::from_secs(10), ctrl, deadline)?;
     ctrl.check(deadline)?;
     cfg.cached_route_ip = ip.to_string();
     cfg.save(store)?;
@@ -1000,9 +1071,85 @@ pub fn merge_provider_names(groups: &[&[String]]) -> Vec<String> {
 
 struct IrcSession {
     reader: BufReader<StreamOwned<ClientConnection, TcpStream>>,
+    line_buf: Vec<u8>,
     nick: String,
     server: String,
     providers: Vec<String>,
+}
+
+const MAX_IRC_LINE_BYTES: usize = 64 * 1024;
+
+/// Reads one `\n`-terminated IRC line into `raw` and decodes it lossily so
+/// legacy Latin-1/CP1252 bytes in MOTDs, topics, or `#ebooks` notices never
+/// abort the stream. Preserves partial reads in `raw` across `WouldBlock`,
+/// `TimedOut`, `Interrupted`, and `stop_at` boundaries.
+fn read_irc_line_lossy<R: BufRead>(
+    reader: &mut R,
+    raw: &mut Vec<u8>,
+    ctrl: &JobControl,
+    deadline: Instant,
+    stop_at: Option<Instant>,
+) -> Result<Option<String>> {
+    let mut discarding = raw.len() > MAX_IRC_LINE_BYTES;
+    loop {
+        ctrl.check(deadline)?;
+        if let Some(limit) = stop_at
+            && Instant::now() >= limit
+        {
+            return Ok(None);
+        }
+        let mut chunk = Vec::new();
+        let target: &mut Vec<u8> = if discarding { &mut chunk } else { &mut *raw };
+        match reader.read_until(b'\n', target) {
+            Ok(0) => {
+                if raw.is_empty() {
+                    bail!("IRC server closed the connection");
+                }
+                let line = String::from_utf8_lossy(raw).into_owned();
+                raw.clear();
+                return Ok(Some(line));
+            }
+            Ok(_) => {
+                if discarding {
+                    if chunk.ends_with(b"\n") {
+                        let line = String::from_utf8_lossy(raw).into_owned();
+                        raw.clear();
+                        return Ok(Some(line));
+                    }
+                    continue;
+                }
+                if raw.ends_with(b"\n") {
+                    if raw.len() > MAX_IRC_LINE_BYTES {
+                        raw.truncate(MAX_IRC_LINE_BYTES);
+                    }
+                    let line = String::from_utf8_lossy(raw).into_owned();
+                    raw.clear();
+                    return Ok(Some(line));
+                }
+                if raw.len() > MAX_IRC_LINE_BYTES {
+                    raw.truncate(MAX_IRC_LINE_BYTES);
+                    discarding = true;
+                }
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {
+                if !raw.is_empty() {
+                    let line = String::from_utf8_lossy(raw).into_owned();
+                    raw.clear();
+                    return Ok(Some(line));
+                }
+                bail!("IRC server closed the connection");
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
 }
 
 impl IrcSession {
@@ -1014,42 +1161,60 @@ impl IrcSession {
         Ok(())
     }
 
-    fn next_message(&mut self, ctrl: &JobControl, deadline: Instant) -> Result<IrcMessage> {
-        let mut buf = String::new();
+    fn next_message_until(
+        &mut self,
+        ctrl: &JobControl,
+        deadline: Instant,
+        stop_at: Option<Instant>,
+    ) -> Result<Option<IrcMessage>> {
         loop {
-            ctrl.check(deadline)?;
-            buf.clear();
-            match self.reader.read_line(&mut buf) {
-                Ok(0) => bail!("IRC server closed the connection"),
-                Ok(_) => {
-                    let m = IrcMessage::parse(&buf);
-                    if m.command == "PING" {
-                        let token = if !m.trailing.is_empty() {
-                            m.trailing.as_str()
-                        } else {
-                            m.args.first().map_or("", String::as_str)
-                        };
-                        self.write_line(&format!("PONG :{token}"))?;
-                        continue;
-                    }
-                    if m.command == "PRIVMSG" && m.target(&self.nick) && m.trailing == "\x01VERSION\x01" {
-                        let sender = m.sender().to_owned();
-                        if valid_irc_provider(&sender) {
-                            let _ = self.write_line(&format!("NOTICE {sender} :\x01VERSION BookBasket ZenVerso\x01"));
-                        }
-                        continue;
-                    }
-                    if m.command == "ERROR" {
-                        bail!("IRC server closed the connection: {}", m.trailing);
-                    }
-                    return Ok(m);
+            let Some(line) = read_irc_line_lossy(&mut self.reader, &mut self.line_buf, ctrl, deadline, stop_at)? else {
+                return Ok(None);
+            };
+            let m = IrcMessage::parse(&line);
+            if m.command == "PING" {
+                let token = if !m.trailing.is_empty() {
+                    m.trailing.as_str()
+                } else {
+                    m.args.first().map_or("", String::as_str)
+                };
+                self.write_line(&format!("PONG :{token}"))?;
+                continue;
+            }
+            if m.command == "PRIVMSG" && m.target(&self.nick) && m.trailing == "\x01VERSION\x01" {
+                let sender = m.sender().to_owned();
+                if valid_irc_provider(&sender) {
+                    let _ = self.write_line(&format!("NOTICE {sender} :\x01VERSION BookBasket ZenVerso\x01"));
                 }
-                Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
-                    continue;
-                }
-                Err(e) => return Err(e.into()),
+                continue;
+            }
+            if m.command == "ERROR" {
+                bail!("IRC server closed the connection: {}", m.trailing);
+            }
+            return Ok(Some(m));
+        }
+    }
+
+    fn next_message(&mut self, ctrl: &JobControl, deadline: Instant) -> Result<IrcMessage> {
+        self.next_message_until(ctrl, deadline, None)?.context("IRC server closed the connection")
+    }
+
+    /// Waits for `dur` while actively reading the IRC stream so `PING` and CTCP
+    /// `VERSION` messages are answered during the 15-second channel settle and
+    /// search cooldown.
+    fn settle(&mut self, dur: Duration, ctrl: &JobControl, deadline: Instant) -> Result<()> {
+        let until = Instant::now() + dur;
+        while Instant::now() < until {
+            if let Some(m) = self.next_message_until(ctrl, deadline, Some(until))?
+                && m.command == "353"
+                && m.target(&self.nick)
+                && m.args.get(2).is_some_and(|c| c.eq_ignore_ascii_case(&format!("#{IRC_CHANNEL}")))
+            {
+                let found = channel_provider_names(&m.trailing);
+                self.providers = merge_provider_names(&[&self.providers, &found]);
             }
         }
+        Ok(())
     }
 
     fn disconnect(mut self) {
@@ -1066,10 +1231,17 @@ fn open_irc_session(
 ) -> Result<IrcSession> {
     let tls_cfg = tls_client_config(cfg)?;
     let mut routes = preferred_routes(cfg);
-    let mut last_err = anyhow!("could not connect to IRC");
+    let mut last_err: Option<anyhow::Error> = None;
 
     for attempt in 0..3 {
-        ctrl.check(deadline)?;
+        if let Err(e) = ctrl.check(deadline) {
+            if !ctrl.is_cancelled()
+                && let Some(prev) = last_err
+            {
+                return Err(prev);
+            }
+            return Err(e);
+        }
         if attempt > 0 {
             ctrl.set_phase("Retrying IRC connection");
             ctrl.sleep_cancellable(Duration::from_secs(2), deadline)?;
@@ -1081,7 +1253,7 @@ fn open_irc_session(
             }
         }
         if candidates.is_empty() {
-            last_err = anyhow!("DNS lookup for {IRC_HOST} returned no public IPv4 addresses");
+            last_err = Some(anyhow!("DNS lookup for {IRC_HOST} returned no public IPv4 addresses"));
             routes.clear();
             continue;
         }
@@ -1090,31 +1262,48 @@ fn open_irc_session(
         let mut connected: Option<(Ipv4Addr, StreamOwned<ClientConnection, TcpStream>)> = None;
         let mut dial_errs = Vec::new();
         for ip in candidates {
-            ctrl.check(deadline)?;
-            match dial_tls_endpoint(ip, IRC_PORT, IRC_HOST, tls_cfg.clone(), Duration::from_secs(10)) {
+            if let Err(e) = ctrl.check(deadline) {
+                if !ctrl.is_cancelled() && !dial_errs.is_empty() {
+                    bail!("All IRC endpoints for {IRC_HOST}:{IRC_PORT} failed: {}", dial_errs.join("; "));
+                }
+                return Err(e);
+            }
+            match dial_tls_endpoint(ip, IRC_PORT, IRC_HOST, tls_cfg.clone(), Duration::from_secs(7), ctrl, deadline) {
                 Ok(stream) => {
                     let _ = stream.sock.set_read_timeout(Some(Duration::from_millis(500)));
                     connected = Some((ip, stream));
                     break;
                 }
-                Err(e) => dial_errs.push(format!("{ip}: {e}")),
+                Err(e) => {
+                    if ctrl.is_cancelled() {
+                        return Err(e);
+                    }
+                    dial_errs.push(format!("{ip}: {e}"));
+                }
             }
         }
         let Some((remote_ip, stream)) = connected else {
-            last_err = anyhow!("All IRC endpoints for {IRC_HOST}:{IRC_PORT} failed: {}", dial_errs.join("; "));
+            let err_msg = format!("All IRC endpoints for {IRC_HOST}:{IRC_PORT} failed: {}", dial_errs.join("; "));
+            // Don't waste retry attempts (and risk timing out) when every reachable
+            // server failed TLS certificate or SPKI pin verification.
+            if !dial_errs.is_empty() && dial_errs.iter().all(|m| is_tls_trust_error(m)) {
+                bail!("{err_msg}");
+            }
+            last_err = Some(anyhow!("{err_msg}"));
             routes.clear();
             continue;
         };
 
         let mut sess = IrcSession {
             reader: BufReader::new(stream),
+            line_buf: Vec::new(),
             nick: cfg.nickname.clone(),
             server: String::new(),
             providers: Vec::new(),
         };
         let reg_res: Result<()> = (|| {
             ctrl.set_phase("Waiting for IRC registration");
-            sess.write_line(&format!("USER {} 0 * :BookBasket ZenVerso", sess.nick))?;
+            sess.write_line(&format!("USER {} 0 * :{}", sess.nick, sess.nick))?;
             sess.write_line(&format!("NICK {}", sess.nick))?;
             let mut registered = false;
             loop {
@@ -1179,12 +1368,15 @@ fn open_irc_session(
             }
             Err(e) => {
                 sess.disconnect();
-                last_err = e;
+                if ctrl.is_cancelled() {
+                    return Err(e);
+                }
+                last_err = Some(e);
                 routes.clear();
             }
         }
     }
-    Err(last_err)
+    Err(last_err.unwrap_or_else(|| anyhow!("could not connect to IRC")))
 }
 
 /// Tests TLS + IRC registration (`USER`/`NICK` -> `001`), matching `irc-check`.
@@ -1208,25 +1400,55 @@ pub struct DccOffer {
     pub size: u64,
 }
 
-/// Parses a CTCP `DCC SEND` offer and enforces public-IPv4-only, safe filename,
-/// and bounded size rules (matching `safeOffer` in `bookbasket-koreader`).
+/// Parses a CTCP `DCC SEND` offer (supporting both quoted filenames and
+/// unquoted filenames with spaces, matching `dcc/dcc.go`) and enforces
+/// public-IPv4-only, safe filename, and bounded size rules.
 pub fn parse_dcc_offer(trailing: &str, max_size: u64) -> Result<DccOffer> {
     let text = trailing.trim_matches('\x01').trim();
-    let rest = text.strip_prefix("DCC SEND ").context("not a DCC SEND offer")?;
-    let (filename, after) = if let Some(quoted) = rest.strip_prefix('"') {
-        let end = quoted.find('"').context("unterminated quoted DCC filename")?;
-        (&quoted[..end], quoted[end + 1..].trim())
+    let rest = if text.len() >= 9 && text[..9].eq_ignore_ascii_case("DCC SEND ") {
+        text[9..].trim()
     } else {
-        rest.split_once(' ').context("invalid DCC SEND format")?
+        bail!("not a DCC SEND offer");
     };
-    let parts: Vec<&str> = after.split_whitespace().collect();
-    ensure!(parts.len() >= 3, "incomplete DCC SEND parameters");
-    let ip_u32: u32 = parts[0].parse().context("invalid DCC IP integer")?;
+    let (filename, ip_str, port_str, size_str) = if let Some(quoted) = rest.strip_prefix('"') {
+        let end = quoted.find('"').context("unterminated quoted DCC filename")?;
+        let fname = &quoted[..end];
+        let parts: Vec<&str> = quoted[end + 1..].split_whitespace().collect();
+        ensure!(parts.len() >= 3, "incomplete DCC SEND parameters");
+        (fname, parts[0], parts[1], parts[2])
+    } else {
+        // Parse the trailing `<ip> <port> <size>` tokens from the right so
+        // unquoted filenames containing spaces still parse cleanly.
+        let mut tokens: Vec<(usize, usize, &str)> = Vec::new();
+        let mut i = 0;
+        let bytes = rest.as_bytes();
+        while i < bytes.len() {
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let start = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            tokens.push((start, i, &rest[start..i]));
+        }
+        ensure!(tokens.len() >= 4, "incomplete DCC SEND parameters");
+        let n = tokens.len();
+        let ip_tok = tokens[n - 3];
+        let port_tok = tokens[n - 2];
+        let size_tok = tokens[n - 1];
+        let fname = rest[..ip_tok.0].trim_end();
+        (fname, ip_tok.2, port_tok.2, size_tok.2)
+    };
+    let ip_u32: u32 = ip_str.parse().context("invalid DCC IP integer")?;
     let ip = Ipv4Addr::from(ip_u32);
     ensure!(is_public_ipv4(ip), "DCC endpoint must be a public IPv4 address");
-    let port: u16 = parts[1].parse().context("invalid DCC port")?;
+    let port: u16 = port_str.parse().context("invalid DCC port")?;
     ensure!(port >= 1, "invalid DCC port");
-    let size: u64 = parts[2].parse().context("invalid DCC file size")?;
+    let size: u64 = size_str.parse().context("invalid DCC file size")?;
     ensure!(size > 0 && size <= max_size, "DCC offer exceeds allowed size ({size} bytes)");
     ensure!(
         !filename.is_empty()
@@ -1240,9 +1462,11 @@ pub fn parse_dcc_offer(trailing: &str, max_size: u64) -> Result<DccOffer> {
 }
 
 fn receive_dcc(offer: &DccOffer, phase: &str, ctrl: &JobControl, deadline: Instant) -> Result<Vec<u8>> {
+    ctrl.check(deadline)?;
     ctrl.set_transfer(phase, 0, offer.size);
+    let rem = deadline.saturating_duration_since(Instant::now());
     let addr = SocketAddr::new(IpAddr::V4(offer.ip), offer.port);
-    let mut sock = TcpStream::connect_timeout(&addr, Duration::from_secs(30))
+    let mut sock = TcpStream::connect_timeout(&addr, Duration::from_secs(45).min(rem).max(Duration::from_secs(1)))
         .with_context(|| format!("DCC connection to {addr} failed"))?;
     sock.set_read_timeout(Some(Duration::from_millis(500)))?;
 
@@ -1263,7 +1487,12 @@ fn receive_dcc(offer: &DccOffer, phase: &str, ctrl: &JobControl, deadline: Insta
                     last_progress = Instant::now();
                 }
             }
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+                ) =>
+            {
                 continue;
             }
             Err(e) => return Err(e.into()),
@@ -1474,7 +1703,7 @@ fn read_catalogue_bytes(raw: &[u8], filename: &str) -> Result<String> {
     }
 }
 
-fn rate_limit_search(store: &Store, ctrl: &JobControl, deadline: Instant) -> Result<()> {
+fn rate_limit_search(store: &Store, sess: &mut IrcSession, ctrl: &JobControl, deadline: Instant) -> Result<()> {
     let stamp = store.root().join(LAST_SEARCH_STAMP_FILE);
     if let Ok(meta) = fs::metadata(&stamp)
         && let Ok(modified) = meta.modified()
@@ -1483,7 +1712,7 @@ fn rate_limit_search(store: &Store, ctrl: &JobControl, deadline: Instant) -> Res
         let cooldown = Duration::from_secs(IRC_SEARCH_COOLDOWN_SECS);
         if elapsed < cooldown {
             ctrl.set_phase("Waiting between search requests");
-            ctrl.sleep_cancellable(cooldown - elapsed, deadline)?;
+            sess.settle(cooldown - elapsed, ctrl, deadline)?;
         }
     }
     let _ = fs::write(&stamp, b"IRC search\n");
@@ -1505,13 +1734,16 @@ pub fn search_irc(store: &Store, cfg: &BookBasketConfig, query: &str, ctrl: &Job
     let mut sess = open_irc_session(store, cfg, true, ctrl, deadline)?;
     let run = (|| -> Result<(String, Vec<String>)> {
         ctrl.set_phase("Channel ready; settling IRC services (15s)");
-        ctrl.sleep_cancellable(Duration::from_secs(IRC_SETTLE_SECS), deadline)?;
-        rate_limit_search(store, ctrl, deadline)?;
+        sess.settle(Duration::from_secs(IRC_SETTLE_SECS), ctrl, deadline)?;
+        rate_limit_search(store, &mut sess, ctrl, deadline)?;
         let bot = cfg.search_bot.trim_start_matches('@');
         sess.write_line(&format!("PRIVMSG #{IRC_CHANNEL} :@{bot} {query}"))?;
         ctrl.set_phase("Waiting for catalogue results");
         loop {
             let m = sess.next_message(ctrl, deadline)?;
+            if m.command == "KICK" && m.args.get(1).is_some_and(|u| u.eq_ignore_ascii_case(&sess.nick)) {
+                bail!("Kicked from #{IRC_CHANNEL}: {}", m.trailing);
+            }
             if m.target(&sess.nick) && matches!(m.command.as_str(), "404" | "442" | "439") {
                 bail!("IRC search rejected (numeric {})", m.command);
             }
@@ -1520,16 +1752,25 @@ pub fn search_irc(store: &Store, cfg: &BookBasketConfig, query: &str, ctrl: &Job
             }
             if m.command == "NOTICE" {
                 let lower = m.trailing.to_ascii_lowercase();
-                if lower.contains("sorry") || lower.contains("no results") {
+                if lower.contains("sorry")
+                    || lower.contains("no results")
+                    || lower.contains("no matches")
+                    || lower.contains("0 matches")
+                {
                     return Ok((String::new(), sess.providers.clone()));
                 }
                 if lower.contains("accepted") {
                     ctrl.set_phase("Search accepted; waiting for catalogue");
+                } else if lower.contains("matches") {
+                    ctrl.set_phase("Matches found; waiting for catalogue");
                 }
                 continue;
             }
             let cleaned = m.trailing.trim_matches('\x01');
-            if m.command != "PRIVMSG" || !m.trailing.contains("_results_for") || !cleaned.starts_with("DCC SEND ") {
+            if m.command != "PRIVMSG"
+                || !m.trailing.to_ascii_lowercase().contains("_results_for")
+                || !(cleaned.len() >= 9 && cleaned[..9].eq_ignore_ascii_case("DCC SEND "))
+            {
                 continue;
             }
             let offer = parse_dcc_offer(&m.trailing, MAX_CATALOG_BYTES)?;
@@ -1860,19 +2101,36 @@ pub fn download_irc_book(
         let mut sess = open_irc_session(store, cfg, true, ctrl, deadline)?;
         let raw_res = (|| -> Result<(Vec<u8>, String)> {
             ctrl.set_phase("Channel ready; settling IRC services (15s)");
-            ctrl.sleep_cancellable(Duration::from_secs(IRC_SETTLE_SECS), deadline)?;
+            sess.settle(Duration::from_secs(IRC_SETTLE_SECS), ctrl, deadline)?;
             sess.write_line(&format!("PRIVMSG #{IRC_CHANNEL} :{}", book.full))?;
             ctrl.set_phase(format!("Waiting for transfer from {}", book.server));
             loop {
                 let m = sess.next_message(ctrl, deadline)?;
+                if m.command == "KICK" && m.args.get(1).is_some_and(|u| u.eq_ignore_ascii_case(&sess.nick)) {
+                    bail!("Kicked from #{IRC_CHANNEL}: {}", m.trailing);
+                }
+                if m.target(&sess.nick) && matches!(m.command.as_str(), "404" | "442" | "439") {
+                    bail!("IRC download request rejected (numeric {})", m.command);
+                }
                 if !m.target(&sess.nick) || !m.sender().eq_ignore_ascii_case(&book.server) {
                     continue;
                 }
-                if m.command == "NOTICE" && m.trailing.to_ascii_lowercase().contains("try another server") {
-                    bail!("selected provider ({}) is unavailable — try another provider", book.server);
+                if m.command == "NOTICE" {
+                    let lower = m.trailing.to_ascii_lowercase();
+                    if lower.contains("try another server")
+                        || lower.contains("doesn't exist")
+                        || lower.contains("does not exist")
+                        || lower.contains("file not found")
+                    {
+                        bail!("selected provider ({}) is unavailable — try another provider", book.server);
+                    }
+                    if lower.contains("queue") || lower.contains("sending") || lower.contains("slot") {
+                        ctrl.set_phase(format!("{}: queued / preparing transfer", book.server));
+                    }
+                    continue;
                 }
                 let cleaned = m.trailing.trim_matches('\x01');
-                if m.command != "PRIVMSG" || !cleaned.starts_with("DCC SEND ") {
+                if m.command != "PRIVMSG" || !(cleaned.len() >= 9 && cleaned[..9].eq_ignore_ascii_case("DCC SEND ")) {
                     continue;
                 }
                 let offer = parse_dcc_offer(&m.trailing, MAX_BOOK_BYTES)?;
@@ -2091,10 +2349,64 @@ Search results for Dune
         assert_eq!(ok.port, 45123);
         assert_eq!(ok.size, 2048);
 
+        // Unquoted filename containing spaces (common on IRCHighway bots).
+        let unquoted =
+            parse_dcc_offer("\x01dcc send Frank Herbert - Dune.epub 1120904972 45124 4096\x01", MAX_BOOK_BYTES)
+                .unwrap();
+        assert_eq!(unquoted.filename, "Frank Herbert - Dune.epub");
+        assert_eq!(unquoted.ip, Ipv4Addr::new(66, 207, 167, 12));
+        assert_eq!(unquoted.port, 45124);
+        assert_eq!(unquoted.size, 4096);
+
         // Private IP 192.168.1.1 = 3232235777 must be rejected.
         assert!(parse_dcc_offer("DCC SEND book.epub 3232235777 5000 100", MAX_BOOK_BYTES).is_err());
         // Path traversal filename must be rejected.
         assert!(parse_dcc_offer("DCC SEND ../evil.epub 1120904972 5000 100", MAX_BOOK_BYTES).is_err());
+    }
+
+    #[test]
+    fn reads_non_utf8_and_partial_irc_lines_across_timeouts() {
+        struct ChunkedReader {
+            steps: std::collections::VecDeque<io::Result<Vec<u8>>>,
+        }
+        impl Read for ChunkedReader {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                match self.steps.pop_front() {
+                    Some(Ok(bytes)) => {
+                        let n = bytes.len().min(buf.len());
+                        buf[..n].copy_from_slice(&bytes[..n]);
+                        Ok(n)
+                    }
+                    Some(Err(e)) => Err(e),
+                    None => Ok(0),
+                }
+            }
+        }
+        // Line 1 contains invalid UTF-8 bytes (Windows-1252 smart quote 0x92 and 0xE9)
+        // split across a TimedOut error; Line 2 is a normal IRC welcome.
+        let mut steps = std::collections::VecDeque::new();
+        steps.push_back(Ok(b":irc.irchighway.net NOTICE * :Welcome \x92 caf\xe9 ".to_vec()));
+        steps.push_back(Err(io::Error::new(io::ErrorKind::TimedOut, "poll")));
+        steps.push_back(Ok(b"readers!\r\n:irc.irchighway.net 001 bb1234 :Welcome\r\n".to_vec()));
+
+        let mut reader = BufReader::new(ChunkedReader { steps });
+        let mut raw = Vec::new();
+        let ctrl = JobControl::new("Testing");
+        let deadline = Instant::now() + Duration::from_secs(5);
+
+        let line1 = read_irc_line_lossy(&mut reader, &mut raw, &ctrl, deadline, None).unwrap().unwrap();
+        let m1 = IrcMessage::parse(&line1);
+        assert_eq!(m1.command, "NOTICE");
+        assert!(m1.trailing.contains("readers!"), "partial line before TimedOut must be preserved");
+
+        let line2 = read_irc_line_lossy(&mut reader, &mut raw, &ctrl, deadline, None).unwrap().unwrap();
+        let m2 = IrcMessage::parse(&line2);
+        assert_eq!(m2.command, "001");
+        assert_eq!(m2.args.first().map(String::as_str), Some("bb1234"));
+
+        assert!(is_tls_trust_error("TLS handshake failed: invalid peer certificate: UnknownIssuer"));
+        assert!(is_tls_trust_error("IRC public key pin mismatch"));
+        assert!(!is_tls_trust_error("TCP connection to 1.2.3.4:6697 failed: timed out"));
     }
 
     #[test]

@@ -88,7 +88,8 @@ impl Screen for FileSyncScreen {
         y += t.mm(10.5);
 
         if let Some((_, qr)) = &self.qr {
-            let qr_sz = t.mm(44.0).min(content.w / 2).min((content.bottom() - t.button_h - y - t.mm(22.0)).max(t.mm(24.0)));
+            let qr_sz =
+                t.mm(44.0).min(content.w / 2).min((content.bottom() - t.button_h - y - t.mm(22.0)).max(t.mm(24.0)));
             let qr_rect = Rect::new(content.center().x - qr_sz / 2, y, qr_sz, qr_sz);
             draw_qr(cx, qr_rect, qr);
             y = qr_rect.bottom() + t.mm(4.0);
@@ -143,9 +144,13 @@ impl Screen for FileSyncScreen {
 
     fn on_sleep(&mut self) {
         self.stop_server();
+        self.status.running = false;
+        self.status.url = None;
+        self.status.error = Some("Stopped on sleep — close and reopen FileSync to restart".to_owned());
+        self.qr = None;
     }
 
     fn busy(&self) -> bool {
-        self.server.is_some()
+        self.server.is_some() && self.status.url.is_none() && self.status.error.is_none()
     }
 }

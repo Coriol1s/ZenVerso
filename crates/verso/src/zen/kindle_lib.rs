@@ -56,6 +56,8 @@ pub struct KindleEntry {
     pub authors: String,
     pub source_path: Option<PathBuf>,
     pub thumbnail_path: Option<PathBuf>,
+    pub cover_key: Option<String>,
+    pub cached_imported_path: Option<PathBuf>,
     pub mime_type: String,
     pub cde_key: String,
     pub is_drm: bool,
@@ -72,22 +74,14 @@ impl KindleEntry {
     }
 
     /// Converts this catalog entry into a Verso `Book` for display in the
-    /// native Library view (uses cached EPUB path when ready).
+    /// native Library view (lightweight; no ZIP parsing on the UI thread).
     pub fn to_book(&self, store: &Store) -> Book {
-        let path = fresh_cached_epub(store, self)
+        let path = self
+            .cached_imported_path
+            .clone()
             .or_else(|| self.source_path.clone())
             .unwrap_or_else(|| cache_epub_path(store, &self.uuid));
-        let stamp = std::fs::metadata(&path)
-            .map(|m| Stamp {
-                size: m.len(),
-                modified_secs: m
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_secs()),
-                modified_nanos: 0,
-            })
-            .unwrap_or(Stamp { size: self.size_bytes, modified_secs: self.last_access, modified_nanos: 0 });
+        let stamp = Stamp { size: self.size_bytes, modified_secs: self.last_access, modified_nanos: 0 };
         let id = self.book_id();
         Book {
             id: id.clone(),
@@ -95,12 +89,8 @@ impl KindleEntry {
             legacy_id: id,
             path,
             stamp,
-            metadata: Metadata {
-                title: self.title.clone(),
-                authors: self.authors.clone(),
-                ..Metadata::default()
-            },
-            cover: Cover::default(),
+            metadata: Metadata { title: self.title.clone(), authors: self.authors.clone(), ..Metadata::default() },
+            cover: self.cover_key.clone().map(Cover::Ready).unwrap_or_default(),
             fingerprint: String::new(),
             fingerprint_attempted: false,
             error: None,
@@ -288,6 +278,39 @@ pub fn scan_default() -> Result<Vec<KindleEntry>> {
     scan_db(&cc_db_path())
 }
 
+/// Scans `/var/local/cc.db` strictly read-only on a background thread and
+/// caches Kindle cover thumbnails + imported status so the UI thread never
+/// parses ZIPs or reads image files synchronously.
+pub fn scan_default_for(store: &Store) -> Result<Vec<KindleEntry>> {
+    let mut entries = scan_default()?;
+    for entry in &mut entries {
+        entry.cached_imported_path = existing_imported_path(store, entry);
+        entry.cover_key = cache_thumbnail_cover(store, entry);
+    }
+    Ok(entries)
+}
+
+fn cache_thumbnail_cover(store: &Store, entry: &KindleEntry) -> Option<String> {
+    let thumb = entry.thumbnail_path.as_deref()?;
+    if !thumb.is_file() {
+        return None;
+    }
+    let key = format!("kindle-{}", sanitize_uuid(&entry.uuid));
+    let dest = store.cover_path(&key);
+    if dest.is_file() {
+        return Some(key);
+    }
+    let img = image::open(thumb).ok()?;
+    let mut png_bytes = Vec::new();
+    let mut cur = std::io::Cursor::new(&mut png_bytes);
+    img.write_to(&mut cur, image::ImageFormat::Png).ok()?;
+    if let Some(parent) = dest.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    crate::store::atomic_bytes(&dest, &png_bytes).ok()?;
+    Some(key)
+}
+
 pub fn scan_db(path: &Path) -> Result<Vec<KindleEntry>> {
     ensure!(path.is_file(), "Kindle catalog not found at {}", path.display());
     let db = SqliteReadOnly::open(path).with_context(|| format!("reading {}", path.display()))?;
@@ -377,6 +400,8 @@ pub fn scan_db(path: &Path) -> Result<Vec<KindleEntry>> {
             authors,
             source_path,
             thumbnail_path,
+            cover_key: None,
+            cached_imported_path: None,
             mime_type: mime,
             cde_key,
             is_drm,
@@ -509,17 +534,20 @@ pub fn imported_book_path(store: &Store, entry: &KindleEntry) -> PathBuf {
             .unwrap_or("epub"),
         _ => "epub",
     };
-    dir.join(crate::zen::sources::safe_file_name(&entry.title, &entry.authors, ext))
+    let clean_title = entry.title.trim();
+    let title = if clean_title.is_empty() || clean_title.eq_ignore_ascii_case("untitled") {
+        let short_id: String = sanitize_uuid(&entry.uuid).chars().take(8).collect();
+        format!("Untitled ({short_id})")
+    } else {
+        clean_title.to_owned()
+    };
+    dir.join(crate::zen::sources::safe_file_name(&title, &entry.authors, ext))
 }
 
 /// Returns the imported book's path in `Books/` if it is already there and valid.
 pub fn existing_imported_path(store: &Store, entry: &KindleEntry) -> Option<PathBuf> {
     let dest = imported_book_path(store, entry);
-    if dest.is_file() && validate_book_file(&dest).is_ok() {
-        Some(dest)
-    } else {
-        None
-    }
+    if dest.is_file() && validate_book_file(&dest).is_ok() { Some(dest) } else { None }
 }
 
 /// Moves/imports a Kindle Library book into the user's `Books/` library folder
@@ -625,10 +653,8 @@ fn find_kindle_helper(store: &Store) -> Option<PathBuf> {
 
 fn find_kfxdedrm_bin() -> Option<PathBuf> {
     let root = crate::store::storage_root().unwrap_or_else(|| PathBuf::from("/mnt/us"));
-    let candidates = [
-        root.join("extensions/kfxdedrm/bin/kfxdedrm"),
-        root.join("extensions/kfxdedrm-scriptlet/bin/kfxdedrm"),
-    ];
+    let candidates =
+        [root.join("extensions/kfxdedrm/bin/kfxdedrm"), root.join("extensions/kfxdedrm-scriptlet/bin/kfxdedrm")];
     candidates.into_iter().find(|p| p.is_file())
 }
 
@@ -709,11 +735,8 @@ impl SqliteReadOnly {
         };
 
         let wal_path = PathBuf::from(format!("{}-wal", path.display()));
-        let wal_pages = if wal_path.is_file() {
-            read_wal_frames(&wal_path, page_size).unwrap_or_default()
-        } else {
-            HashMap::new()
-        };
+        let wal_pages =
+            if wal_path.is_file() { read_wal_frames(&wal_path, page_size).unwrap_or_default() } else { HashMap::new() };
         Ok(Self { data, page_size, usable_size, encoding, wal_pages })
     }
 
@@ -766,24 +789,22 @@ impl SqliteReadOnly {
         }
         let page = self.page(page_num)?;
         let hdr = if page_num == 1 { 100 } else { 0 };
-        let page_type = *page.get(hdr).context("truncated B-tree page")?;
+        ensure!(hdr + 8 <= page.len(), "truncated B-tree page header");
+        let page_type = page[hdr];
         let cell_count = u16::from_be_bytes([page[hdr + 3], page[hdr + 4]]) as usize;
         match page_type {
             0x05 => {
                 // Table B-tree interior page
+                ensure!(hdr + 12 <= page.len(), "truncated B-tree interior header");
                 let right_child = u32::from_be_bytes([page[hdr + 8], page[hdr + 9], page[hdr + 10], page[hdr + 11]]);
                 let ptr_start = hdr + 12;
-                let mut children = Vec::with_capacity(cell_count + 1);
+                let mut children = Vec::with_capacity(cell_count.saturating_add(1));
                 for i in 0..cell_count {
                     let off = ptr_start + i * 2;
-                    let cell_off = u16::from_be_bytes([page[off], page[off + 1]]) as usize;
-                    if cell_off + 4 <= page.len() {
-                        let left = u32::from_be_bytes([
-                            page[cell_off],
-                            page[cell_off + 1],
-                            page[cell_off + 2],
-                            page[cell_off + 3],
-                        ]);
+                    let Some(cell_bytes) = page.get(off..off + 2) else { break };
+                    let cell_off = u16::from_be_bytes([cell_bytes[0], cell_bytes[1]]) as usize;
+                    if let Some(left_bytes) = page.get(cell_off..cell_off + 4) {
+                        let left = u32::from_be_bytes([left_bytes[0], left_bytes[1], left_bytes[2], left_bytes[3]]);
                         children.push(left);
                     }
                 }
@@ -797,9 +818,10 @@ impl SqliteReadOnly {
                 let ptr_start = hdr + 8;
                 let x = self.usable_size.saturating_sub(35);
                 let m = ((self.usable_size.saturating_sub(12)) * 32 / 255).saturating_sub(23);
+                let overflow_mod = self.usable_size.saturating_sub(4).max(1);
                 for i in 0..cell_count {
                     let off = ptr_start + i * 2;
-                    let Some(cell_bytes) = page.get(off..off + 2) else { continue };
+                    let Some(cell_bytes) = page.get(off..off + 2) else { break };
                     let cell_off = u16::from_be_bytes([cell_bytes[0], cell_bytes[1]]) as usize;
                     if cell_off >= page.len() {
                         continue;
@@ -808,11 +830,11 @@ impl SqliteReadOnly {
                     let Some((payload_len_u64, n1)) = read_varint(slice) else { continue };
                     let Some((_rowid, n2)) = read_varint(&slice[n1..]) else { continue };
                     let p = payload_len_u64 as usize;
-                    let body = &slice[n1 + n2..];
+                    let Some(body) = slice.get(n1 + n2..) else { continue };
                     let payload = if p <= x {
                         body.get(..p).map(|b| b.to_vec())
                     } else {
-                        let k = m + ((p - m) % self.usable_size.saturating_sub(4));
+                        let k = m + (p.saturating_sub(m) % overflow_mod);
                         let local = if k <= x { k } else { m };
                         self.assemble_overflow(body, local, p).ok()
                     };
@@ -992,38 +1014,39 @@ fn take_bytes<'a>(buf: &'a [u8], pos: &mut usize, len: usize) -> Result<&'a [u8]
 }
 
 fn strip_sql_comments(sql: &str) -> String {
-    let bytes = sql.as_bytes();
     let mut out = String::with_capacity(sql.len());
-    let mut i = 0;
-    let mut in_quote: Option<u8> = None;
-    while i < bytes.len() {
-        let b = bytes[i];
+    let mut chars = sql.chars().peekable();
+    let mut in_quote: Option<char> = None;
+    while let Some(ch) = chars.next() {
         if let Some(q) = in_quote {
-            out.push(b as char);
-            if b == q {
+            out.push(ch);
+            if ch == q {
                 in_quote = None;
             }
-            i += 1;
             continue;
         }
-        if matches!(b, b'\'' | b'"' | b'`') {
-            in_quote = Some(b);
-            out.push(b as char);
-            i += 1;
-        } else if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
+        if matches!(ch, '\'' | '"' | '`') {
+            in_quote = Some(ch);
+            out.push(ch);
+        } else if ch == '-' && chars.peek() == Some(&'-') {
+            chars.next();
+            for c in chars.by_ref() {
+                if c == '\n' {
+                    out.push('\n');
+                    break;
+                }
             }
-        } else if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                i += 1;
+        } else if ch == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            while let Some(c) = chars.next() {
+                if c == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    break;
+                }
             }
-            i = (i + 2).min(bytes.len());
             out.push(' ');
         } else {
-            out.push(b as char);
-            i += 1;
+            out.push(ch);
         }
     }
     out
@@ -1099,7 +1122,9 @@ mod tests {
         let cols = parse_create_table_columns(ddl);
         assert_eq!(cols, vec!["p_uuid", "p_titles_0_nominal", "j_credits", "p_percentFinished"]);
 
-        let authors = parse_credits(r#"[{"name":{"display":"Frank Herbert"},"kind":"Author"},{"name":{"display":"Brian Herbert"}}]"#);
+        let authors = parse_credits(
+            r#"[{"name":{"display":"Frank Herbert"},"kind":"Author"},{"name":{"display":"Brian Herbert"}}]"#,
+        );
         assert_eq!(authors, "Frank Herbert, Brian Herbert");
     }
 
@@ -1152,9 +1177,7 @@ con.commit()
 con.close()
 "#
             );
-            let status = Command::new("python3")
-                .args(["-c", &script, &db_path.to_string_lossy()])
-                .status();
+            let status = Command::new("python3").args(["-c", &script, &db_path.to_string_lossy()]).status();
             if !status.is_ok_and(|s| s.success()) {
                 return;
             }
@@ -1188,6 +1211,8 @@ con.close()
             authors: "Author".to_owned(),
             source_path: Some(src),
             thumbnail_path: None,
+            cover_key: None,
+            cached_imported_path: None,
             mime_type: "application/x-kfx-ebook".to_owned(),
             cde_key: "B000SAMPLE".to_owned(),
             is_drm: true,

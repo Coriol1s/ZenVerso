@@ -1553,24 +1553,56 @@ impl App {
         {
             let config = crate::zen::Config::load(&services.store);
             let mut drew_custom_art = false;
-            if config.sleep_screen.source != crate::zen::sleep_screen::SleepSource::Default
-                && let Some(img) = crate::zen::sleep_screen::pick_background_image(
+            let custom_img = if config.sleep_screen.source != crate::zen::sleep_screen::SleepSource::Default {
+                crate::zen::sleep_screen::pick_background_image(
                     &services.store,
                     &config.sleep_screen,
                     cover_w,
                     cover_h,
                 )
-            {
-                let img = match self.orientation {
-                    Orientation::Landscape => img.rotate90(),
-                    Orientation::LandscapeFlipped => img.rotate270(),
-                    Orientation::Portrait | Orientation::PortraitFlipped => img,
-                };
-                self.canvas.fill(0);
-                img.blit(&mut self.canvas, bounds);
+            } else {
+                None
+            };
+            let want_overlay = config.sleep_screen.enabled && (custom_img.is_none() || config.sleep_screen.overlay_on_art);
+            let is_landscape = matches!(self.orientation, Orientation::Landscape | Orientation::LandscapeFlipped);
+
+            if let Some(img) = custom_img {
                 drew_custom_art = true;
+                if want_overlay && is_landscape {
+                    // Render art + overlay upright in portrait coordinates, then rotate together.
+                    let mut p_canvas = Canvas::with_mode(cover_w, cover_h, crate::gfx::ColorMode::Gray8);
+                    p_canvas.fill(0);
+                    let p_bounds = p_canvas.bounds();
+                    img.blit(&mut p_canvas, p_bounds);
+                    let ctx = crate::zen::sleep_screen::SleepContext::collect(
+                        &services.store,
+                        self.battery,
+                        config.clock_24h,
+                    );
+                    let mut hints = Vec::new();
+                    let mut cx = DrawCx::new(&mut p_canvas, &mut self.text, &mut self.icons, &self.theme, self.l10n, &mut hints);
+                    crate::zen::sleep_screen::draw_overlay(&mut cx, &config.sleep_screen, &ctx, p_bounds);
+                    if let Some(gray) = image::GrayImage::from_raw(cover_w, cover_h, p_canvas.raw().to_vec()) {
+                        let composed = crate::library::covers::CoverImage::Gray(gray);
+                        let rotated = match self.orientation {
+                            Orientation::Landscape => composed.rotate90(),
+                            Orientation::LandscapeFlipped => composed.rotate270(),
+                            Orientation::Portrait | Orientation::PortraitFlipped => composed,
+                        };
+                        self.canvas.fill(0);
+                        rotated.blit(&mut self.canvas, bounds);
+                    }
+                } else {
+                    let rotated = match self.orientation {
+                        Orientation::Landscape => img.rotate90(),
+                        Orientation::LandscapeFlipped => img.rotate270(),
+                        Orientation::Portrait | Orientation::PortraitFlipped => img,
+                    };
+                    self.canvas.fill(0);
+                    rotated.blit(&mut self.canvas, bounds);
+                }
             }
-            if config.sleep_screen.enabled && (!drew_custom_art || config.sleep_screen.overlay_on_art) {
+            if want_overlay && !(drew_custom_art && is_landscape) {
                 let ctx = crate::zen::sleep_screen::SleepContext::collect(
                     &services.store,
                     self.battery,

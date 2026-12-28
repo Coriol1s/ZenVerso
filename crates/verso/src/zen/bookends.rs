@@ -147,12 +147,7 @@ pub struct BookendsConfig {
 
 impl Default for BookendsConfig {
     fn default() -> Self {
-        Self {
-            enabled: false,
-            replace_stock_bars: true,
-            preset: "Classic".to_owned(),
-            lines: preset_lines("Classic"),
-        }
+        Self { enabled: false, replace_stock_bars: true, preset: "Classic".to_owned(), lines: preset_lines("Classic") }
     }
 }
 
@@ -304,8 +299,8 @@ impl TokenValues {
         });
         let page = data.page + 1;
         let pages = data.pages.max(1);
-        let pct = (data.progress as f32 / 100.0).clamp(0.0, 100.0);
-        // Estimate chapter progress from chapter page ratio if chapter_page is "a / b" or fallback to book pct.
+        let pct = (data.fraction() * 100.0).clamp(0.0, 100.0);
+        // Estimate chapter progress from chapter page ratio if chapter_page is "a / b" or "[a/b]".
         let chap_pct = parse_chap_ratio(&info.chapter_page).unwrap_or(pct);
         Self {
             title: data.title.to_owned(),
@@ -325,7 +320,8 @@ impl TokenValues {
 }
 
 fn parse_chap_ratio(s: &str) -> Option<f32> {
-    let (a, b) = s.split_once('/')?;
+    let trimmed = s.trim().trim_matches(|c| matches!(c, '[' | ']' | '(' | ')'));
+    let (a, b) = trimmed.split_once('/')?;
     let cur: f32 = a.trim().parse().ok()?;
     let tot: f32 = b.trim().parse().ok()?;
     if tot > 0.0 { Some((cur / tot * 100.0).clamp(0.0, 100.0)) } else { None }
@@ -418,81 +414,121 @@ pub fn draw(
     let vals = TokenValues::from_bar_data(data, clock_24h);
     let page_1based = vals.page;
     let pad_x = t.margin.min(screen.w / 10);
-    let top_band = geometry.top_bar.unwrap_or_else(|| Rect::new(screen.x + pad_x, screen.y + t.mm(1.5), screen.w - 2 * pad_x, t.mm(5.5)));
+    let top_band = geometry
+        .top_bar
+        .unwrap_or_else(|| Rect::new(screen.x + pad_x, screen.y + t.mm(1.2), screen.w - 2 * pad_x, t.mm(5.5)));
     let bot_band = geometry.bottom_bar.unwrap_or_else(|| {
         let h = t.mm(5.5);
-        Rect::new(screen.x + pad_x, screen.bottom() - h - t.mm(1.5), screen.w - 2 * pad_x, h)
+        Rect::new(screen.x + pad_x, screen.bottom() - h - t.mm(1.2), screen.w - 2 * pad_x, h)
     });
 
-    // Clear the bands when Bookends owns the bars so text stays crisp.
+    // Clear ONLY the bar bands (never spilling into book body text above/below!).
     let has_top = cfg.lines.iter().any(|l| l.anchor.is_top());
     let has_bot = cfg.lines.iter().any(|l| !l.anchor.is_top());
     if cfg.replace_stock_bars {
         if has_top {
-            cx.fill(Rect::new(screen.x, screen.y, screen.w, top_band.bottom() - screen.y + t.mm(1.0)), PAPER);
+            cx.fill(Rect::new(screen.x, screen.y, screen.w, (top_band.bottom() - screen.y).max(0)), PAPER);
         }
         if has_bot {
-            cx.fill(Rect::new(screen.x, bot_band.y - t.mm(2.0), screen.w, screen.bottom() - bot_band.y + t.mm(2.0)), PAPER);
+            cx.fill(Rect::new(screen.x, bot_band.y, screen.w, (screen.bottom() - bot_band.y).max(0)), PAPER);
         }
     }
 
+    // Reserve progress bar strips strictly inside top_band / bot_band so neither
+    // the bar nor its chapter ticks ever bleed into book text.
+    let bar_h = t.mm(0.8).max(2);
+    let bar_pad = t.mm(0.6).max(2);
+    let top_bar_line =
+        cfg.lines.iter().find(|l| l.page_filter.matches(page_1based) && l.anchor.is_top() && l.bar != BarMode::None);
+    let bot_bar_line =
+        cfg.lines.iter().find(|l| l.page_filter.matches(page_1based) && !l.anchor.is_top() && l.bar != BarMode::None);
+
+    let top_text_band = if let Some(line) = top_bar_line {
+        let progress = match line.bar {
+            BarMode::Book => vals.pct / 100.0,
+            BarMode::Chapter => vals.chap_pct / 100.0,
+            BarMode::None => 0.0,
+        };
+        let bar_y = (top_band.bottom() - bar_h).max(top_band.y);
+        let ticks = if line.bar_ticks && line.bar == BarMode::Book { data.ticks } else { None };
+        draw_progress_bar(cx, Rect::new(top_band.x, bar_y, top_band.w, bar_h), progress, rtl, ticks);
+        Rect::new(top_band.x, top_band.y, top_band.w, (bar_y - bar_pad - top_band.y).max(1))
+    } else {
+        top_band
+    };
+    let bot_text_band = if let Some(line) = bot_bar_line {
+        let progress = match line.bar {
+            BarMode::Book => vals.pct / 100.0,
+            BarMode::Chapter => vals.chap_pct / 100.0,
+            BarMode::None => 0.0,
+        };
+        let bar_y = bot_band.y;
+        let ticks = if line.bar_ticks && line.bar == BarMode::Book { data.ticks } else { None };
+        draw_progress_bar(cx, Rect::new(bot_band.x, bar_y, bot_band.w, bar_h), progress, rtl, ticks);
+        let text_y = (bar_y + bar_h + bar_pad).min(bot_band.bottom());
+        Rect::new(bot_band.x, text_y, bot_band.w, (bot_band.bottom() - text_y).max(1))
+    } else {
+        bot_band
+    };
+
+    // Determine which anchors are active on each edge so Left/Center/Right never collide.
+    let active: Vec<(&OverlayLine, Vec<Segment>)> = cfg
+        .lines
+        .iter()
+        .filter(|l| l.page_filter.matches(page_1based))
+        .filter_map(|l| {
+            let segs = expand(&l.format, &vals);
+            let empty = segs.iter().all(|s| match s {
+                Segment::Text(txt) => txt.trim().is_empty(),
+                Segment::Icon(_) => false,
+            });
+            (!empty).then_some((l, segs))
+        })
+        .collect();
+
+    let slot_x = |anchor: Anchor, base: Rect| -> (i32, i32) {
+        let is_top = anchor.is_top();
+        let has_l = active.iter().any(|(l, _)| l.anchor.is_top() == is_top && l.anchor.align() == HAlign::Left);
+        let has_c = active.iter().any(|(l, _)| l.anchor.is_top() == is_top && l.anchor.align() == HAlign::Center);
+        let has_r = active.iter().any(|(l, _)| l.anchor.is_top() == is_top && l.anchor.align() == HAlign::Right);
+        let gap = t.mm(2.0);
+        match (anchor.align(), has_l, has_c, has_r) {
+            (HAlign::Left, _, true, _) => (base.x, (base.w / 3 - gap).max(1)),
+            (HAlign::Center, true, _, _) | (HAlign::Center, _, _, true) => (base.x + base.w / 3, (base.w / 3).max(1)),
+            (HAlign::Right, _, true, _) => {
+                let w = (base.w / 3 - gap).max(1);
+                (base.right() - w, w)
+            }
+            (HAlign::Left, _, false, true) => (base.x, (base.w * 58 / 100 - gap).max(1)),
+            (HAlign::Right, true, false, _) => {
+                let w = (base.w * 42 / 100).max(1);
+                (base.right() - w, w)
+            }
+            _ => (base.x, base.w),
+        }
+    };
+
     let mut stack_offset = [0i32; 6];
-    let mut bar_drawn_top = false;
-    let mut bar_drawn_bot = false;
-
-    for line in &cfg.lines {
-        if !line.page_filter.matches(page_1based) {
-            continue;
-        }
-        let segs = expand(&line.format, &vals);
-        let empty = segs.iter().all(|s| match s {
-            Segment::Text(txt) => txt.trim().is_empty(),
-            Segment::Icon(_) => false,
-        });
-        if empty && line.hide_if_empty && line.bar == BarMode::None {
-            continue;
-        }
-
-        let size_px = (f32::from(line.size_pt.clamp(7, 18)) * t.dpi / 72.0).max(10.0);
-        let style = TextStyle::new(size_px, if line.bold { Weight::SemiBold } else { Weight::Regular }, Family::Sans)
-            .gray(line.gray);
-        let line_h = (size_px * 1.35).ceil() as i32;
+    for (line, segs) in &active {
+        let base = if line.anchor.is_top() { top_text_band } else { bot_text_band };
         let idx = Anchor::ALL.iter().position(|a| *a == line.anchor).unwrap_or(0);
         let offset = stack_offset[idx];
-        stack_offset[idx] += line_h + t.mm(0.6);
+        let avail_h = (base.h - offset).max(0);
+        if avail_h < 8 {
+            continue;
+        }
+        let want_px = (f32::from(line.size_pt.clamp(7, 18)) * t.dpi / 72.0).max(10.0);
+        let max_px = (avail_h as f32 / 1.25).max(8.0);
+        let size_px = want_px.min(max_px);
+        let style = TextStyle::new(size_px, if line.bold { Weight::SemiBold } else { Weight::Regular }, Family::Sans)
+            .gray(line.gray);
+        let line_h = ((size_px * 1.25).ceil() as i32).min(avail_h);
+        stack_offset[idx] += line_h + t.mm(0.4).max(1);
 
-        let base = if line.anchor.is_top() { top_band } else { bot_band };
+        let (rx, rw) = slot_x(line.anchor, base);
         let y = if line.anchor.is_top() { base.y + offset } else { base.bottom() - line_h - offset };
-        let rect = Rect::new(base.x, y, base.w, line_h);
-        if !empty {
-            draw_segments(cx, &segs, style, rect, line.anchor.align());
-        }
-
-        // Per-line progress bar (drawn once per edge if requested by any line).
-        if line.bar != BarMode::None {
-            let progress = match line.bar {
-                BarMode::Book => vals.pct / 100.0,
-                BarMode::Chapter => vals.chap_pct / 100.0,
-                BarMode::None => 0.0,
-            };
-            let is_top = line.anchor.is_top();
-            if (is_top && !bar_drawn_top) || (!is_top && !bar_drawn_bot) {
-                let bar_h = t.mm(0.9).max(2);
-                let bar_y = if is_top {
-                    rect.bottom() + t.mm(0.8)
-                } else {
-                    rect.y - bar_h - t.mm(1.2)
-                };
-                let bar_rect = Rect::new(base.x, bar_y, base.w, bar_h);
-                let ticks = if line.bar_ticks && line.bar == BarMode::Book { data.ticks } else { None };
-                draw_progress_bar(cx, bar_rect, progress, rtl, ticks);
-                if is_top {
-                    bar_drawn_top = true;
-                } else {
-                    bar_drawn_bot = true;
-                }
-            }
-        }
+        let rect = Rect::new(rx, y, rw, line_h);
+        draw_segments(cx, segs, style, rect, line.anchor.align());
     }
 }
 

@@ -41,7 +41,26 @@ impl Reader {
                     data.ticks = ticks.as_deref();
                 }
                 if want_stock {
-                    bars::draw(cx, layout, &geometry, &data, self.is_rtl());
+                    let mut stock_layout = layout.clone();
+                    if let Some(cfg) = &bookends
+                        && cfg.enabled
+                    {
+                        if cfg.lines.iter().any(|l| l.anchor.is_top()) {
+                            stock_layout.top.on = false;
+                        }
+                        if cfg.lines.iter().any(|l| !l.anchor.is_top()) {
+                            stock_layout.bottom.on = false;
+                        }
+                        if cfg.lines.iter().any(|l| l.bar != crate::zen::bookends::BarMode::None) {
+                            stock_layout.progress = crate::page_layout::ProgressLine::Off;
+                        }
+                    }
+                    if stock_layout.top.on
+                        || stock_layout.bottom.on
+                        || stock_layout.progress != crate::page_layout::ProgressLine::Off
+                    {
+                        bars::draw(cx, &stock_layout, &geometry, &data, self.is_rtl());
+                    }
                 }
                 if let Some(cfg) = &bookends
                     && cfg.enabled

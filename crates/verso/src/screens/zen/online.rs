@@ -62,6 +62,7 @@ enum Item {
     Catalog(Catalog),
     ZLibBook(Box<ZLibItem>),
     ZLibBooklist(ZLibList),
+    ZLibBackToBooklists,
     ZLibSectionPick(ZLibSection),
     ZLibCycleLang,
     ZLibCycleFormat,
@@ -81,16 +82,16 @@ enum Item {
 }
 
 enum Done {
-    Found(Source, anyhow::Result<Vec<Found>>),
-    ZLibBooks(ZLibSection, anyhow::Result<Vec<ZLibItem>>),
-    ZLibLists(anyhow::Result<Vec<ZLibList>>),
+    Found(u64, Source, anyhow::Result<Vec<Found>>),
+    ZLibBooks(u64, ZLibSection, anyhow::Result<Vec<ZLibItem>>),
+    ZLibLists(u64, anyhow::Result<Vec<ZLibList>>),
     ZLibLogin(anyhow::Result<ZLibConfig>),
     ZLibDomain(anyhow::Result<String>),
     ZLibDetails(u64, anyhow::Result<ZLibItem>),
     ZLibCover(u64, Option<CoverImage>),
     ZLibDownload(u64, anyhow::Result<(PathBuf, Option<Book>)>),
     ZLibFavorite(u64, anyhow::Result<()>),
-    AnnasSearch(anyhow::Result<(Vec<AnnasItem>, String)>),
+    AnnasSearch(u64, anyhow::Result<(Vec<AnnasItem>, String)>),
     Saved(anyhow::Result<PathBuf>),
 }
 
@@ -110,6 +111,7 @@ pub struct Online {
     waker: Waker,
     local: Vec<Book>,
     found: Vec<(Source, Answer)>,
+    all_gen: u64,
     // Z-Library state
     zlib: ZLibConfig,
     zlib_section: ZLibSection,
@@ -117,11 +119,15 @@ pub struct Online {
     zlib_books: Option<Result<Vec<ZLibItem>, String>>,
     zlib_lists: Option<Result<Vec<ZLibList>, String>>,
     zlib_list_title: Option<String>,
+    zlib_searching: bool,
+    zlib_gen: u64,
     // Anna's Archive state
     annas: AnnasConfig,
     annas_settings: bool,
     annas_results: Option<Result<Vec<AnnasItem>, String>>,
     annas_last_mirror: Option<String>,
+    annas_searching: bool,
+    annas_gen: u64,
     // Z-Library detail card overlay
     card: Option<ZLibCard>,
     card_gen: u64,
@@ -182,16 +188,21 @@ impl Online {
             waker,
             local: Vec::new(),
             found: Vec::new(),
+            all_gen: 0,
             zlib,
             zlib_section: ZLibSection::Search,
             zlib_account: false,
             zlib_books: None,
             zlib_lists: None,
             zlib_list_title: None,
+            zlib_searching: false,
+            zlib_gen: 0,
             annas,
             annas_settings: false,
             annas_results: None,
             annas_last_mirror: None,
+            annas_searching: false,
+            annas_gen: 0,
             card: None,
             card_gen: 0,
             items: Vec::new(),
@@ -221,6 +232,10 @@ impl Online {
     }
 
     fn reset_search_field(&mut self) {
+        if self.prompt != Prompt::Search {
+            self.field.set_value("");
+            self.pending_email.clear();
+        }
         self.prompt = Prompt::Search;
         self.field.placeholder = "Title or author".into();
         self.field.masked = false;
@@ -228,7 +243,8 @@ impl Online {
     }
 
     fn submit_prompt(&mut self, cx: &mut EventCx) {
-        let value = self.field.value().trim().to_owned();
+        let raw_value = self.field.value().to_owned();
+        let value = raw_value.trim().to_owned();
         self.keyboard.visible = false;
         self.field.focused = false;
         match self.prompt {
@@ -248,26 +264,27 @@ impl Online {
             Prompt::ZLibPassword => {
                 let email = std::mem::take(&mut self.pending_email);
                 let cfg = self.zlib.clone();
-                self.field.set_value("");
                 self.reset_search_field();
-                if email.is_empty() || value.is_empty() {
+                if email.is_empty() || raw_value.is_empty() {
                     return;
                 }
                 cx.toast("Signing in to Z-Library…", None);
-                self.start_wifi_job("zlibrary login", move || Done::ZLibLogin(zlibrary::login(&cfg, &email, &value)));
+                self.start_wifi_job("zlibrary login", move || {
+                    Done::ZLibLogin(zlibrary::login(&cfg, &email, &raw_value))
+                });
             }
             Prompt::ZLibUserId => {
                 self.zlib.remix_userid = value;
+                self.zlib.koreader_imported = true;
                 let _ = self.zlib.save(&self.store);
-                self.field.set_value("");
                 self.reset_search_field();
                 cx.toast("Saved remix_userid", Some(Icon::Check));
                 self.rows(cx.theme);
             }
             Prompt::ZLibUserKey => {
                 self.zlib.remix_userkey = value;
+                self.zlib.koreader_imported = true;
                 let _ = self.zlib.save(&self.store);
-                self.field.set_value("");
                 self.reset_search_field();
                 cx.toast("Saved remix_userkey", Some(Icon::Check));
                 self.rows(cx.theme);
@@ -278,22 +295,21 @@ impl Online {
                     let _ = self.zlib.save(&self.store);
                     cx.toast("Updated Z-Library base URL", Some(Icon::Check));
                 }
-                self.field.set_value("");
                 self.reset_search_field();
                 self.rows(cx.theme);
             }
             Prompt::AnnasKey => {
                 self.annas.supporter_key = value;
+                self.annas.koreader_imported = true;
                 let _ = self.annas.save(&self.store);
-                self.field.set_value("");
                 self.reset_search_field();
                 cx.toast("Saved Anna's Archive key", Some(Icon::Check));
                 self.rows(cx.theme);
             }
             Prompt::AnnasMirror => {
                 if !value.is_empty() {
-                    let mirror = if value.starts_with("http") { value } else { format!("https://{value}") };
-                    if let Some(pos) = self.annas.mirrors.iter().position(|m| m == &mirror) {
+                    let mirror = annas::normalize_mirror(&value);
+                    if let Some(pos) = self.annas.mirrors.iter().position(|m| annas::normalize_mirror(m) == mirror) {
                         self.annas.active_mirror = pos;
                     } else {
                         self.annas.mirrors.insert(0, mirror);
@@ -302,7 +318,6 @@ impl Online {
                     let _ = self.annas.save(&self.store);
                     cx.toast("Added Anna's Archive mirror", Some(Icon::Check));
                 }
-                self.field.set_value("");
                 self.reset_search_field();
                 self.rows(cx.theme);
             }
@@ -313,6 +328,8 @@ impl Online {
         self.page.list.page = 0;
         match self.tab {
             OnlineTab::All => {
+                self.all_gen = self.all_gen.wrapping_add(1);
+                let all_gen = self.all_gen;
                 let folded = crate::library::search::fold(words);
                 let matches = |b: &Book| {
                     let text = crate::library::search::fold(&format!("{} {}", b.metadata.title, b.metadata.authors));
@@ -321,40 +338,57 @@ impl Online {
                 self.local =
                     self.store.library().books.into_iter().filter(|b| b.available && matches(b)).take(LOCAL).collect();
                 self.found = Source::ALL.map(|s| (s, None)).to_vec();
-                self.jobs.clear();
                 for source in Source::ALL {
                     let words = words.to_owned();
-                    self.start_wifi_job("book search", move || Done::Found(source, sources::search(source, &words)));
-                }
-                if self.zlib.has_auth() {
-                    let (cfg, q) = (self.zlib.clone(), words.to_owned());
-                    self.zlib_section = ZLibSection::Search;
-                    self.zlib_books = None;
-                    self.start_wifi_job("zlibrary search", move || {
-                        Done::ZLibBooks(ZLibSection::Search, zlibrary::search(&cfg, &q, 1))
+                    self.start_wifi_job("book search", move || {
+                        Done::Found(all_gen, source, sources::search(source, &words))
                     });
                 }
+                if self.zlib.has_auth() || self.zlib.has_email_password() {
+                    self.zlib_gen = self.zlib_gen.wrapping_add(1);
+                    let zgen = self.zlib_gen;
+                    let (cfg, store, q) = (self.zlib.clone(), self.store.clone(), words.to_owned());
+                    self.zlib_section = ZLibSection::Search;
+                    self.zlib_books = None;
+                    self.zlib_searching = true;
+                    self.start_wifi_job("zlibrary search", move || {
+                        let res = zlibrary::ensure_session_saved(&cfg, &store)
+                            .and_then(|active| zlibrary::search(&active, &q, 1));
+                        Done::ZLibBooks(zgen, ZLibSection::Search, res)
+                    });
+                }
+                self.annas_gen = self.annas_gen.wrapping_add(1);
+                let agen = self.annas_gen;
                 let (annas_cfg, q) = (self.annas.clone(), words.to_owned());
                 self.annas_results = None;
-                self.start_wifi_job("annas search", move || Done::AnnasSearch(annas::search(&annas_cfg, &q)));
+                self.annas_searching = true;
+                self.start_wifi_job("annas search", move || Done::AnnasSearch(agen, annas::search(&annas_cfg, &q)));
             }
             OnlineTab::ZLibrary => {
                 self.zlib_account = false;
                 self.zlib_section = ZLibSection::Search;
                 self.zlib_list_title = None;
                 self.zlib_books = None;
+                self.zlib_searching = true;
+                self.zlib_gen = self.zlib_gen.wrapping_add(1);
+                let zgen = self.zlib_gen;
                 cx.toast("Searching Z-Library…", None);
-                let (cfg, q) = (self.zlib.clone(), words.to_owned());
+                let (cfg, store, q) = (self.zlib.clone(), self.store.clone(), words.to_owned());
                 self.start_wifi_job("zlibrary search", move || {
-                    Done::ZLibBooks(ZLibSection::Search, zlibrary::search(&cfg, &q, 1))
+                    let res = zlibrary::ensure_session_saved(&cfg, &store)
+                        .and_then(|active| zlibrary::search(&active, &q, 1));
+                    Done::ZLibBooks(zgen, ZLibSection::Search, res)
                 });
             }
             OnlineTab::Annas => {
                 self.annas_settings = false;
                 self.annas_results = None;
+                self.annas_searching = true;
+                self.annas_gen = self.annas_gen.wrapping_add(1);
+                let agen = self.annas_gen;
                 cx.toast("Searching Anna's Archive…", None);
                 let (cfg, q) = (self.annas.clone(), words.to_owned());
-                self.start_wifi_job("annas search", move || Done::AnnasSearch(annas::search(&cfg, &q)));
+                self.start_wifi_job("annas search", move || Done::AnnasSearch(agen, annas::search(&cfg, &q)));
             }
             OnlineTab::Irc | OnlineTab::Catalogs => {}
         }
@@ -366,38 +400,56 @@ impl Online {
         self.zlib_account = false;
         self.zlib_list_title = None;
         self.page.list.page = 0;
+        self.zlib_gen = self.zlib_gen.wrapping_add(1);
+        let zgen = self.zlib_gen;
         let cfg = self.zlib.clone();
+        let store = self.store.clone();
         match section {
             ZLibSection::Search => {
                 let q = self.field.value().trim().to_owned();
                 if !q.is_empty() {
                     self.zlib_books = None;
+                    self.zlib_searching = true;
                     self.start_wifi_job("zlibrary search", move || {
-                        Done::ZLibBooks(ZLibSection::Search, zlibrary::search(&cfg, &q, 1))
+                        let res = zlibrary::ensure_session_saved(&cfg, &store)
+                            .and_then(|active| zlibrary::search(&active, &q, 1));
+                        Done::ZLibBooks(zgen, ZLibSection::Search, res)
                     });
                 }
             }
             ZLibSection::Popular => {
                 self.zlib_books = None;
+                self.zlib_searching = true;
                 self.start_wifi_job("zlibrary popular", move || {
-                    Done::ZLibBooks(ZLibSection::Popular, zlibrary::most_popular(&cfg))
+                    Done::ZLibBooks(zgen, ZLibSection::Popular, zlibrary::most_popular(&cfg))
                 });
             }
             ZLibSection::Recommended => {
                 self.zlib_books = None;
+                self.zlib_searching = true;
                 self.start_wifi_job("zlibrary recommended", move || {
-                    Done::ZLibBooks(ZLibSection::Recommended, zlibrary::recommended(&cfg))
+                    let res =
+                        zlibrary::ensure_session_saved(&cfg, &store).and_then(|active| zlibrary::recommended(&active));
+                    Done::ZLibBooks(zgen, ZLibSection::Recommended, res)
                 });
             }
             ZLibSection::Favorites => {
                 self.zlib_books = None;
+                self.zlib_searching = true;
                 self.start_wifi_job("zlibrary saved", move || {
-                    Done::ZLibBooks(ZLibSection::Favorites, zlibrary::favorites(&cfg, 1))
+                    let res =
+                        zlibrary::ensure_session_saved(&cfg, &store).and_then(|active| zlibrary::favorites(&active, 1));
+                    Done::ZLibBooks(zgen, ZLibSection::Favorites, res)
                 });
             }
             ZLibSection::Booklists => {
                 self.zlib_lists = None;
-                self.start_wifi_job("zlibrary lists", move || Done::ZLibLists(zlibrary::booklists(&cfg)));
+                self.zlib_searching = true;
+                self.start_wifi_job("zlibrary lists", move || {
+                    let res =
+                        zlibrary::ensure_session_saved(&cfg, &store).and_then(|active| zlibrary::booklists(&active));
+                    Done::ZLibLists(zgen, res)
+                });
             }
         }
         self.rows(cx.theme);
@@ -607,7 +659,7 @@ impl Online {
 
         if self.zlib_section == ZLibSection::Booklists && self.zlib_list_title.is_none() {
             match &self.zlib_lists {
-                None if !self.jobs.is_empty() => {
+                None if self.zlib_searching => {
                     rows.push(Row::new("Loading booklists…").dim());
                     items.push(Item::Note);
                 }
@@ -636,12 +688,12 @@ impl Online {
         }
 
         if let Some(title) = &self.zlib_list_title {
-            rows.push(Row::new(format!("Booklist: {title}")).dim());
-            items.push(Item::Note);
+            rows.push(Row::new(format!("‹ Booklist: {title}")).sub("Tap to return to booklists").icon(Icon::ArrowLeft));
+            items.push(Item::ZLibBackToBooklists);
         }
 
         match &self.zlib_books {
-            None if !self.jobs.is_empty() => {
+            None if self.zlib_searching => {
                 rows.push(Row::new("Searching Z-Library…").dim());
                 items.push(Item::Note);
             }
@@ -734,7 +786,7 @@ impl Online {
         }
 
         match &self.annas_results {
-            None if !self.jobs.is_empty() => {
+            None if self.annas_searching => {
                 rows.push(Row::new("Searching Anna's Archive…").dim());
                 items.push(Item::Note);
             }
@@ -862,6 +914,12 @@ impl Screen for Online {
             return Action::None;
         }
         if self.page.top.on_gesture(&g) {
+            if self.tab == OnlineTab::ZLibrary && self.zlib_list_title.is_some() {
+                self.zlib_list_title = None;
+                self.page.list.page = 0;
+                self.rows(cx.theme);
+                return Action::None;
+            }
             return Action::Pop;
         }
         if !self.standalone
@@ -907,12 +965,23 @@ impl Screen for Online {
                 Action::None
             }
             Some(Tapped::ZLibBooklist(list)) => {
-                let cfg = self.zlib.clone();
+                let (cfg, store) = (self.zlib.clone(), self.store.clone());
                 self.zlib_list_title = Some(list.title.clone());
                 self.zlib_books = None;
+                self.zlib_searching = true;
+                self.zlib_gen = self.zlib_gen.wrapping_add(1);
+                let zgen = self.zlib_gen;
                 self.start_wifi_job("zlibrary list", move || {
-                    Done::ZLibBooks(ZLibSection::Booklists, zlibrary::booklist_books(&cfg, &list))
+                    let res = zlibrary::ensure_session_saved(&cfg, &store)
+                        .and_then(|active| zlibrary::booklist_books(&active, &list));
+                    Done::ZLibBooks(zgen, ZLibSection::Booklists, res)
                 });
+                self.rows(cx.theme);
+                Action::None
+            }
+            Some(Tapped::ZLibBackToBooklists) => {
+                self.zlib_list_title = None;
+                self.page.list.page = 0;
                 self.rows(cx.theme);
                 Action::None
             }
@@ -964,6 +1033,7 @@ impl Screen for Online {
                 self.zlib.remix_userid.clear();
                 self.zlib.remix_userkey.clear();
                 self.zlib.password.clear();
+                self.zlib.koreader_imported = true;
                 let _ = self.zlib.save(&self.store);
                 cx.toast("Signed out of Z-Library", None);
                 self.rows(cx.theme);
@@ -1041,6 +1111,13 @@ impl Screen for Online {
         if !self.keyboard.visible {
             return false;
         }
+        if matches!(input, TextInput::Dismiss) {
+            self.keyboard.visible = false;
+            self.field.focused = false;
+            self.reset_search_field();
+            cx.redraw();
+            return true;
+        }
         if matches!(input, TextInput::Submit) {
             self.submit_prompt(cx);
         } else {
@@ -1072,27 +1149,42 @@ impl Screen for Online {
         });
         for result in done {
             match result {
-                Done::Found(source, found) => {
-                    if let Some(slot) = self.found.iter_mut().find(|(s, _)| *s == source) {
-                        slot.1 = Some(found.map_err(|e| failed(&e)));
+                Done::Found(epoch, source, found) => {
+                    if epoch == self.all_gen {
+                        if let Some(slot) = self.found.iter_mut().find(|(s, _)| *s == source) {
+                            slot.1 = Some(found.map_err(|e| failed(&e)));
+                        }
+                        self.rows(cx.theme);
                     }
-                    self.rows(cx.theme);
                 }
-                Done::ZLibBooks(_sec, res) => {
-                    if let Err(e) = &res {
-                        cx.toast(failed(e), None);
+                Done::ZLibBooks(epoch, _sec, res) => {
+                    if epoch == self.zlib_gen {
+                        self.zlib_searching = false;
+                        // Reload config in case ensure_session_saved persisted new remix tokens.
+                        let fresh = ZLibConfig::load(&self.store);
+                        if fresh.has_auth() && !self.zlib.has_auth() {
+                            self.zlib = fresh;
+                        }
+                        if let Err(e) = &res {
+                            cx.toast(failed(e), None);
+                        }
+                        self.zlib_books = Some(res.map_err(|e| failed(&e)));
+                        if self.tab != OnlineTab::All {
+                            self.page.list.page = 0;
+                        }
+                        self.rows(cx.theme);
                     }
-                    self.zlib_books = Some(res.map_err(|e| failed(&e)));
-                    self.page.list.page = 0;
-                    self.rows(cx.theme);
                 }
-                Done::ZLibLists(res) => {
-                    if let Err(e) = &res {
-                        cx.toast(failed(e), None);
+                Done::ZLibLists(epoch, res) => {
+                    if epoch == self.zlib_gen {
+                        self.zlib_searching = false;
+                        if let Err(e) = &res {
+                            cx.toast(failed(e), None);
+                        }
+                        self.zlib_lists = Some(res.map_err(|e| failed(&e)));
+                        self.page.list.page = 0;
+                        self.rows(cx.theme);
                     }
-                    self.zlib_lists = Some(res.map_err(|e| failed(&e)));
-                    self.page.list.page = 0;
-                    self.rows(cx.theme);
                 }
                 Done::ZLibLogin(Ok(cfg)) => {
                     self.zlib = cfg;
@@ -1117,8 +1209,9 @@ impl Screen for Online {
                     {
                         match res {
                             Ok(detailed) => {
+                                let prev_cover = card.book.cover.as_str();
                                 let need_cover =
-                                    card.cover.is_none() && card.book.cover.is_empty() && !detailed.cover.is_empty();
+                                    card.cover.is_none() && !detailed.cover.is_empty() && detailed.cover != prev_cover;
                                 if need_cover {
                                     fetch_new_cover = Some((
                                         detailed.cover.clone(),
@@ -1186,17 +1279,27 @@ impl Screen for Online {
                         }
                     }
                 },
-                Done::AnnasSearch(Ok((books, mirror))) => {
-                    self.annas_last_mirror = Some(mirror);
-                    self.annas_results = Some(Ok(books));
-                    self.page.list.page = 0;
-                    self.rows(cx.theme);
+                Done::AnnasSearch(epoch, Ok((books, mirror))) => {
+                    if epoch == self.annas_gen {
+                        self.annas_searching = false;
+                        self.annas_last_mirror = Some(mirror);
+                        self.annas_results = Some(Ok(books));
+                        if self.tab != OnlineTab::All {
+                            self.page.list.page = 0;
+                        }
+                        self.rows(cx.theme);
+                    }
                 }
-                Done::AnnasSearch(Err(e)) => {
-                    cx.toast(failed(&e), None);
-                    self.annas_results = Some(Err(failed(&e)));
-                    self.page.list.page = 0;
-                    self.rows(cx.theme);
+                Done::AnnasSearch(epoch, Err(e)) => {
+                    if epoch == self.annas_gen {
+                        self.annas_searching = false;
+                        cx.toast(failed(&e), None);
+                        self.annas_results = Some(Err(failed(&e)));
+                        if self.tab != OnlineTab::All {
+                            self.page.list.page = 0;
+                        }
+                        self.rows(cx.theme);
+                    }
                 }
                 Done::Saved(Ok(path)) => {
                     let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -1462,16 +1565,22 @@ impl ZLibCard {
 
         self.secondary.place(Rect::new(c.x, btn_y, half, t.button_h), t);
         self.primary.place(Rect::new(c.right() - half, btn_y, half, t.button_h), t);
-        self.note_rect = Rect::new(c.x, btn_y - gap - t.row, c.w, t.row);
+        let floor = if self.note.is_some() {
+            self.note_rect = Rect::new(c.x, btn_y - t.mm(1.5) - t.row, c.w, t.row);
+            self.note_rect.y - t.mm(1.5)
+        } else {
+            self.note_rect = Rect::default();
+            btn_y - gap
+        };
 
-        let cover_w = t.mm(24.0).min(c.w / 4).max(t.mm(18.0));
-        let cover_h = cover_w * 3 / 2;
+        let max_cover_h = (c.h / 3).min(t.mm(36.0)).max(t.mm(22.0));
+        let cover_h = (t.mm(24.0).min(c.w / 4).max(t.mm(18.0)) * 3 / 2).min(max_cover_h);
+        let cover_w = (cover_h * 2 / 3).max(t.mm(14.0));
         self.cover_rect = Rect::new(c.x, c.y, cover_w, cover_h);
         let hero_x = self.cover_rect.right() + gap;
         self.hero_rect = Rect::new(hero_x, c.y, (c.right() - hero_x).max(1), cover_h);
         self.divider_y = self.cover_rect.bottom() + t.mm(2.5);
         let body_y = self.divider_y + t.mm(2.5);
-        let floor = self.note_rect.y - t.mm(1.5);
         self.text_rect = Rect::new(c.x, body_y, c.w.max(1), (floor - body_y).max(1));
         self.text.place(self.text_rect, t);
     }
@@ -1678,6 +1787,7 @@ enum Tapped {
     Catalog(Catalog),
     ZLibBook(Box<ZLibItem>),
     ZLibBooklist(ZLibList),
+    ZLibBackToBooklists,
     ZLibSectionPick(ZLibSection),
     ZLibCycleLang,
     ZLibCycleFormat,
@@ -1707,6 +1817,7 @@ impl CloneTap for Option<&Item> {
             Item::Catalog(c) => Some(Tapped::Catalog(c.clone())),
             Item::ZLibBook(b) => Some(Tapped::ZLibBook(b.clone())),
             Item::ZLibBooklist(l) => Some(Tapped::ZLibBooklist(l.clone())),
+            Item::ZLibBackToBooklists => Some(Tapped::ZLibBackToBooklists),
             Item::ZLibSectionPick(s) => Some(Tapped::ZLibSectionPick(*s)),
             Item::ZLibCycleLang => Some(Tapped::ZLibCycleLang),
             Item::ZLibCycleFormat => Some(Tapped::ZLibCycleFormat),
@@ -1739,14 +1850,22 @@ mod tests {
             id: "42".into(),
             hash: "abc123".into(),
             title: "Dune".into(),
+            subtitle: "The Classic Science Fiction Masterpiece".into(),
             author: "Frank Herbert".into(),
             extension: "epub".into(),
             filesize: "1.4 MB".into(),
             year: "1965".into(),
             language: "English".into(),
-            description: "Set on the desert planet Arrakis.".into(),
+            description: "Set on the desert planet Arrakis, Dune is the story of the boy Paul Atreides, heir to a noble family tasked with ruling an inhospitable world where the only thing of value is the spice melange, a drug capable of extending life and enhancing consciousness.".into(),
             publisher: "Chilton Books".into(),
             pages: "412".into(),
+            series: "Dune Chronicles #1".into(),
+            isbn13: "9780441172719".into(),
+            categories: vec!["Science Fiction".into(), "Space Opera".into(), "Classic".into()],
+            rating: "4.6".into(),
+            rating_count: 12840,
+            interest_score: "4.9".into(),
+            quality_score: "4.8".into(),
             ..ZLibItem::default()
         };
 

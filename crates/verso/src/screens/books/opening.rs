@@ -65,8 +65,17 @@ impl Books {
             cx.toast(error.clone(), None);
             return;
         }
-        if crate::zen::kindle_lib::is_kindle_book_id(&id) && self.open_kindle_book(&id, cx) {
-            return;
+        if crate::zen::kindle_lib::is_kindle_book_id(&id) {
+            if self.open_kindle_book(&id, cx) {
+                return;
+            }
+            if let Some(book) = self.reading_book(&id)
+                && crate::zen::kindle_lib::validate_book_file(&book.path).is_err()
+            {
+                self.start_kindle_scan_if_needed();
+                cx.toast("Open the Kindle Library tab to move this book into Books", None);
+                return;
+            }
         }
         let Some(book) = self.reading_book(&id) else { return };
         if let Err(e) = self.open_book(book, cx.theme) {
@@ -222,7 +231,9 @@ impl Books {
     /// state can't be read: a passing read error must not open it at the
     /// start, whose first presented page would then be saved over its place.
     pub(super) fn open_book(&mut self, mut book: Book, t: &Theme) -> anyhow::Result<()> {
-        if crate::library::format::BookFormat::from_path(&book.path) == Some(crate::library::format::BookFormat::External) {
+        if crate::library::format::BookFormat::from_path(&book.path)
+            == Some(crate::library::format::BookFormat::External)
+        {
             self.external = Some(book);
             return Ok(());
         }

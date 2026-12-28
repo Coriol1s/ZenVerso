@@ -121,7 +121,10 @@ impl Books {
     fn selection_protected(&self, target: &Target) -> bool {
         match target {
             Target::Folder(p) => self.folder_protected(p),
-            Target::Book(id) => self.book(id).is_some_and(|b| crate::library::format::is_store_book(&b.path)),
+            Target::Book(id) => {
+                crate::zen::kindle_lib::is_kindle_book_id(id)
+                    || self.book(id).is_some_and(|b| crate::library::format::is_store_book(&b.path))
+            }
         }
     }
     fn selectable(&self) -> Vec<Target> {
@@ -135,7 +138,10 @@ impl Books {
             .map(Target::Folder)
             .chain(
                 self.shown_books()
-                    .filter(|b| !crate::library::format::is_store_book(&b.path))
+                    .filter(|b| {
+                        !crate::zen::kindle_lib::is_kindle_book_id(&b.id)
+                            && !crate::library::format::is_store_book(&b.path)
+                    })
                     .map(|b| Target::Book(b.id.clone())),
             )
             .collect()

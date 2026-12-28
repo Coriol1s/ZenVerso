@@ -5,12 +5,12 @@
 //! quote and the random book are read on a thread each time Home comes up.
 use super::home::HOME_RECENT_LABELS_MM;
 use super::*;
+use crate::library::groups::ReadingStatus;
+use crate::screens::top_drawer::Go;
 use crate::screens::zen::{Job, highlights, setup};
 use crate::stats::aggregate::{Goal, History, Measure, Span};
-use crate::screens::top_drawer::Go;
 use crate::ui::gesture::Direction;
 use crate::ui::theme::INK3;
-use crate::library::groups::ReadingStatus;
 use crate::zen::{Active, Config, Placed, Slot, Source, Stat, Tab, Widget};
 use std::time::{Duration, Instant};
 
@@ -66,7 +66,8 @@ impl Facts {
                     index.books.iter().filter(good).filter(is).collect()
                 }
                 Source::Collection(name) => {
-                    let list = shelves.0.iter().find(|c| c.name == *name).map(|c| c.books.as_slice()).unwrap_or_default();
+                    let list =
+                        shelves.0.iter().find(|c| c.name == *name).map(|c| c.books.as_slice()).unwrap_or_default();
                     let mut books: Vec<&Book> =
                         list.iter().filter_map(|p| index.books.iter().find(|b| b.path == *p)).filter(good).collect();
                     if name == crate::zen::collections::TO_READ && config.new_to_read {
@@ -76,7 +77,8 @@ impl Facts {
                 }
                 Source::Folder(path) => index.books.iter().filter(good).filter(|b| b.path.starts_with(path)).collect(),
                 Source::Genre(key) => {
-                    let has = |b: &&Book| b.metadata.subjects.iter().any(|s| crate::library::search::fold(s).contains(key));
+                    let has =
+                        |b: &&Book| b.metadata.subjects.iter().any(|s| crate::library::search::fold(s).contains(key));
                     index.books.iter().filter(good).filter(has).collect()
                 }
             };
@@ -98,7 +100,8 @@ impl Facts {
             ("Minutes this year", year.totals.secs / 60, g.year_mins),
             ("Books this year", u64::from(year.books_finished), g.year_books),
         ];
-        let goals = goals.into_iter().filter(|(.., target)| *target > 0).map(|(l, d, t)| (l, d, u64::from(t))).collect();
+        let goals =
+            goals.into_iter().filter(|(.., target)| *target > 0).map(|(l, d, t)| (l, d, u64::from(t))).collect();
         let shown = featured.clone().or_else(|| store.home_summary()?.resume().map(|e| e.book.clone()));
         let description = shown
             .filter(|_| config.featured_text)
@@ -230,6 +233,9 @@ impl ZenHome {
     }
     fn has(&self, widget: Widget) -> bool {
         self.config.home.iter().any(|p| p.widget == widget)
+    }
+    pub(super) fn kindle_busy(&self) -> bool {
+        self.kindle_scan.is_some() || self.kindle_prep.is_some()
     }
 }
 
@@ -548,7 +554,9 @@ impl Books {
                 Slot::Battery => cx.battery.map_or_else(String::new, |b| {
                     format!("{}%{}", b.percent, if b.charging { " charging" } else { "" })
                 }),
-                Slot::Wifi => if self.store.wifi().status().enabled() == Some(true) { "Wi-Fi" } else { "No Wi-Fi" }.into(),
+                Slot::Wifi => {
+                    if self.store.wifi().status().enabled() == Some(true) { "Wi-Fi" } else { "No Wi-Fi" }.into()
+                }
                 Slot::Disk => free_space(&self.store.root()),
                 Slot::Memory => free_memory(),
                 Slot::Incognito => if crate::zen::incognito() { "Incognito" } else { "" }.into(),
@@ -565,7 +573,13 @@ impl Books {
         let mut kept = zen.folder_covers.borrow_mut();
         let picture = kept.entry((folder.to_owned(), r.w, r.h)).or_insert_with(|| {
             let own = self.store.root().join("folder-covers");
-            let names = [folder.join("cover.jpg"), folder.join("cover.jpeg"), folder.join("cover.png"), own.join(format!("{name}.jpg")), own.join(format!("{name}.png"))];
+            let names = [
+                folder.join("cover.jpg"),
+                folder.join("cover.jpeg"),
+                folder.join("cover.png"),
+                own.join(format!("{name}.jpg")),
+                own.join(format!("{name}.png")),
+            ];
             crate::zen::look::picture(names.iter().find(|p| p.is_file())?, (r.w as u32, r.h as u32))
         });
         let Some(picture) = picture else { return false };
@@ -578,7 +592,8 @@ impl Books {
     /// or the book's menu. True when the tap is spent.
     pub(super) fn first_tap(&mut self, id: &str, at: Point, cx: &mut EventCx) -> bool {
         let Some(zen) = self.zen.as_mut().filter(|z| z.config.double_tap) else { return false };
-        let second = zen.tapped.take().is_some_and(|(was, when)| was == id && cx.now < when + Duration::from_millis(900));
+        let second =
+            zen.tapped.take().is_some_and(|(was, when)| was == id && cx.now < when + Duration::from_millis(900));
         if second {
             return false;
         }
@@ -755,7 +770,12 @@ impl Books {
                         let done = if measure == Measure::Time { done / 60 } else { done };
                         lines.push(("Today", text, done, target));
                     }
-                    lines.extend(facts.goals.iter().map(|(name, done, target)| (*name, format!("{done} of {target}"), *done, *target)));
+                    lines.extend(
+                        facts
+                            .goals
+                            .iter()
+                            .map(|(name, done, target)| (*name, format!("{done} of {target}"), *done, *target)),
+                    );
                     let h = r.h / lines.len().max(1) as i32;
                     for (i, (name, text, done, target)) in lines.into_iter().enumerate() {
                         let r = Rect { y: r.y + h * i as i32, h, ..r };
@@ -837,7 +857,9 @@ impl Books {
                 }
             }
             Go::Recent(i) => {
-                if let Some(id) = self.home.recents(crate::screens::top_drawer::RECENT).get(i).map(|e| e.book.id.clone()) {
+                if let Some(id) =
+                    self.home.recents(crate::screens::top_drawer::RECENT).get(i).map(|e| e.book.id.clone())
+                {
                     self.open(id, cx);
                 }
             }
@@ -873,8 +895,7 @@ impl Books {
         if let Gesture::Down(_) = g {
             zen.down = zen.tabs.iter().find(|(_, r)| r.contains(p)).map(|(tab, _)| *tab);
             let own = |w: Widget| !matches!(w, Widget::Featured | Widget::Strip);
-            zen.pressed =
-                zen.widgets.iter().find(|(w, r)| home && own(*w) && r.contains(p)).map(|(w, _)| *w);
+            zen.pressed = zen.widgets.iter().find(|(w, r)| home && own(*w) && r.contains(p)).map(|(w, _)| *w);
             if zen.down.is_some() || zen.pressed.is_some() {
                 cx.redraw();
                 return Some(Action::None);
@@ -958,7 +979,11 @@ impl Books {
         if let Tab::Custom(i) = tab {
             let target = Config::load(&self.store).customs.get(usize::from(i)).map(|c| c.target.clone());
             match target {
-                Some(target @ (crate::zen::Target::Folder(_) | crate::zen::Target::Genre(_) | crate::zen::Target::Collection(_))) => {
+                Some(
+                    target @ (crate::zen::Target::Folder(_)
+                    | crate::zen::Target::Genre(_)
+                    | crate::zen::Target::Collection(_)),
+                ) => {
                     self.open_target(target, cx);
                     return Action::None;
                 }
@@ -1110,17 +1135,15 @@ impl Books {
         let request =
             crate::zen::host::Request { title: book.metadata.title.clone(), book: Some(open), ..Default::default() };
         self.flush_navigation();
-        let panel = crate::screens::zen::panel::Panel::new(
-            cx.theme,
-            self.screen,
-            &self.store,
-            self.worker.waker(),
-            &request,
-        );
+        let panel =
+            crate::screens::zen::panel::Panel::new(cx.theme, self.screen, &self.store, self.worker.waker(), &request);
         Action::Push(Box::new(panel))
     }
     pub(super) fn zen_import_due(&self) -> bool {
-        self.reader.is_none() && self.zen.as_ref().is_some_and(|z| z.push.is_some() || (z.start && z.config.start != Tab::Home) || !z.config.import_offered)
+        self.reader.is_none()
+            && self.zen.as_ref().is_some_and(|z| {
+                z.push.is_some() || (z.start && z.config.start != Tab::Home) || !z.config.import_offered
+            })
     }
     /// First start with a Verso or ZenOS setup on the device: offers to bring
     /// it over, once.
@@ -1129,7 +1152,8 @@ impl Books {
         if let Some(screen) = zen.push.take() {
             return Action::Push(screen);
         }
-        if std::mem::take(&mut zen.start) && zen.config.start != Tab::Home && self.reader.is_none() && self.home_active {
+        if std::mem::take(&mut zen.start) && zen.config.start != Tab::Home && self.reader.is_none() && self.home_active
+        {
             let start = zen.config.start;
             return self.open_tab(start, cx);
         }
@@ -1218,6 +1242,11 @@ impl Books {
                     self.library.rescan();
                     (self.scanning, self.working) = (true, true);
                     cx.toast(format!("{} moved to Books", entry.title), Some(Icon::Check));
+                    if let Some(zen) = &mut self.zen
+                        && let Some(e) = zen.kindle_entries.iter_mut().find(|e| e.uuid == entry.uuid)
+                    {
+                        e.cached_imported_path = Some(path.clone());
+                    }
                     if let Some(Overlay::KindleImport(sheet)) = &mut self.overlay
                         && sheet.entry.uuid == entry.uuid
                     {
@@ -1241,19 +1270,23 @@ impl Books {
         }
     }
 
-    pub(super) fn kindle_books(&mut self) -> Vec<Book> {
-        let Some(zen) = &mut self.zen else { return Vec::new() };
-        if !zen.kindle_loaded && zen.kindle_scan.is_none() {
+    pub(super) fn start_kindle_scan_if_needed(&mut self) {
+        let Some(zen) = &mut self.zen else { return };
+        if (!zen.kindle_loaded || zen.kindle_error.is_some()) && zen.kindle_scan.is_none() {
             let waker = self.worker.waker();
-            zen.kindle_scan = Some(Job::start(&waker, crate::zen::kindle_lib::scan_default));
+            let store = self.store.clone();
+            zen.kindle_error = None;
+            zen.kindle_scan = Some(Job::start(&waker, move || crate::zen::kindle_lib::scan_default_for(&store)));
         }
+    }
+
+    pub(super) fn kindle_books(&mut self) -> Vec<Book> {
+        self.start_kindle_scan_if_needed();
+        let Some(zen) = &self.zen else { return Vec::new() };
         let entries = zen.kindle_entries.clone();
         let mut books = Vec::with_capacity(entries.len());
         for entry in &entries {
-            let mut book = entry.to_book(&self.store);
-            if let Some(imported) = crate::zen::kindle_lib::existing_imported_path(&self.store, entry) {
-                book.path = imported;
-            }
+            let book = entry.to_book(&self.store);
             // Seed progress bar from Kindle's cc.db `p_percentFinished` when Verso has no state yet.
             self.states.entry(book.id.clone()).or_insert_with(|| {
                 let mut state = crate::store::BookState::default();
@@ -1292,24 +1325,13 @@ impl Books {
     /// tapped before opening the Kindle tab) so the caller can fall back to `open_book`.
     pub(super) fn open_kindle_book(&mut self, id: &str, cx: &mut EventCx) -> bool {
         let normalized = crate::zen::kindle_lib::normalize_book_id(id);
-        let entry = self
-            .zen
-            .as_ref()
-            .and_then(|z| z.kindle_entries.iter().find(|e| e.book_id() == normalized).cloned());
+        let entry =
+            self.zen.as_ref().and_then(|z| z.kindle_entries.iter().find(|e| e.book_id() == normalized).cloned());
         let Some(entry) = entry else { return false };
         let existing = crate::zen::kindle_lib::existing_imported_path(&self.store, &entry);
-        let working = self
-            .zen
-            .as_ref()
-            .and_then(|z| z.kindle_prep.as_ref())
-            .is_some_and(|(e, _)| e.uuid == entry.uuid);
-        self.overlay = Some(Overlay::KindleImport(KindleImportSheet::new(
-            cx.theme,
-            self.screen,
-            entry,
-            existing,
-            working,
-        )));
+        let working = self.zen.as_ref().and_then(|z| z.kindle_prep.as_ref()).is_some_and(|(e, _)| e.uuid == entry.uuid);
+        self.overlay =
+            Some(Overlay::KindleImport(KindleImportSheet::new(cx.theme, self.screen, entry, existing, working)));
         cx.redraw();
         true
     }
@@ -1326,10 +1348,8 @@ impl Books {
             }
             let (store, waker, e_clone) = (self.store.clone(), self.worker.waker(), entry.clone());
             cx.toast(format!("Moving {} to Books…", entry.title), None);
-            zen.kindle_prep = Some((
-                entry,
-                Job::start(&waker, move || crate::zen::kindle_lib::import_to_books(&store, &e_clone)),
-            ));
+            zen.kindle_prep =
+                Some((entry, Job::start(&waker, move || crate::zen::kindle_lib::import_to_books(&store, &e_clone))));
             if let Some(Overlay::KindleImport(sheet)) = &mut self.overlay {
                 sheet.set_working(cx.theme);
             }
@@ -1344,7 +1364,8 @@ impl Books {
         book: Option<Book>,
         cx: &mut EventCx,
     ) {
-        let book = book.or_else(|| crate::zen::sources::find_in_library(&self.store, &path, &entry.title, &entry.authors));
+        let book =
+            book.or_else(|| crate::zen::sources::find_in_library(&self.store, &path, &entry.title, &entry.authors));
         let Some(book) = book else {
             cx.toast(format!("Couldn't open {} from Books", entry.title), None);
             return;
@@ -1394,7 +1415,8 @@ fn free_space(root: &std::path::Path) -> String {
 }
 fn free_memory() -> String {
     let text = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
-    let free = text.lines().find_map(|l| l.strip_prefix("MemAvailable:")?.trim().strip_suffix(" kB")?.parse::<u64>().ok());
+    let free =
+        text.lines().find_map(|l| l.strip_prefix("MemAvailable:")?.trim().strip_suffix(" kB")?.parse::<u64>().ok());
     free.map_or_else(String::new, |kb| format!("{} MB", kb / 1024))
 }
 

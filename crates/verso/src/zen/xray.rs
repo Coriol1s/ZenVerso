@@ -66,8 +66,16 @@ impl PositionGate {
     /// True if this gate is unlocked at `pos`.
     pub fn unlocked_at(&self, pos: &ReadingPosition) -> bool {
         if let Some(gate_ch) = self.chapter_index
-            && pos.chapter_index > 0
+            && gate_ch > 0
         {
+            if pos.chapter_index == 0 {
+                if let Some(gate_page) = self.page_hint
+                    && pos.page > 0
+                {
+                    return pos.page >= gate_page;
+                }
+                return false;
+            }
             if pos.chapter_index < gate_ch {
                 return false;
             }
@@ -85,7 +93,7 @@ impl PositionGate {
             return true;
         }
         if let Some(gate_page) = self.page_hint
-            && pos.page > 0
+            && gate_page > 0
         {
             return pos.page >= gate_page;
         }
@@ -365,7 +373,12 @@ impl Entity {
             .iter()
             .filter(|a| {
                 let Some(p) = pos else { return true };
-                self.alias_visible_from.get(&a.to_lowercase()).is_none_or(|g| g.unlocked_at(p))
+                let lower = a.to_lowercase();
+                self.alias_visible_from
+                    .iter()
+                    .find(|(k, _)| k.to_lowercase() == lower)
+                    .map(|(_, g)| g)
+                    .is_none_or(|g| g.unlocked_at(p))
             })
             .cloned()
             .collect();
@@ -421,10 +434,7 @@ impl XRayCache {
                 let name_norm = normalize_term(&resolved.name);
                 if name_norm.split_whitespace().any(|w| w == needle)
                     || (needle.len() >= 4 && name_norm.contains(&needle))
-                    || resolved
-                        .aliases
-                        .iter()
-                        .any(|a| normalize_term(a).split_whitespace().any(|w| w == needle))
+                    || resolved.aliases.iter().any(|a| normalize_term(a).split_whitespace().any(|w| w == needle))
                 {
                     return Some(resolved);
                 }
@@ -444,20 +454,12 @@ impl XRayCache {
     }
 
     pub fn visible_timeline(&self, pos: Option<&ReadingPosition>) -> Vec<TimelineEvent> {
-        self.timeline
-            .iter()
-            .filter(|ev| pos.is_none_or(|p| ev.unlocked_at(p)))
-            .cloned()
-            .collect()
+        self.timeline.iter().filter(|ev| pos.is_none_or(|p| ev.unlocked_at(p))).cloned().collect()
     }
 }
 
 fn normalize_term(s: &str) -> String {
-    s.trim_matches(|c: char| !c.is_alphanumeric())
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+    s.trim_matches(|c: char| !c.is_alphanumeric()).split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
 /// KOReader sidecar path `<book_stem>.sdr/xray_cache.json`.
@@ -589,5 +591,31 @@ mod tests {
 
         cache.read_only = true;
         assert!(save(&store, "book-1", None, &cache).is_err());
+    }
+
+    #[test]
+    fn chapter_zero_stays_locked_and_mixed_case_alias_gates_match() {
+        let mut cache = sample_cache();
+        // Replace lowercase key with mixed-case "Muad'Dib" as produced by external tools.
+        let paul = &mut cache.characters[0];
+        let gate = paul.alias_visible_from.remove("muad'dib").unwrap();
+        paul.alias_visible_from.insert("Muad'Dib".to_owned(), gate);
+
+        // Before chapter 1 (e.g., cover/frontmatter where chapter_index == 0), chapter-gated
+        // entities and timeline events must stay hidden.
+        let ch0 = ReadingPosition { chapter_index: 0, chapter_pct: 0.0, page: 1, ..ReadingPosition::default() };
+        assert!(cache.lookup("Chani", Some(&ch0)).is_none());
+        assert!(cache.lookup("Paul", Some(&ch0)).is_none());
+        assert!(cache.visible_timeline(Some(&ch0)).is_empty());
+
+        // Mixed-case "Muad'Dib" gate hides alias at chapter 3 and reveals it at chapter 5.
+        let ch3 = ReadingPosition { chapter_index: 3, chapter_pct: 0.2, page: 30, ..ReadingPosition::default() };
+        assert!(cache.lookup("Muad'Dib", Some(&ch3)).is_none());
+        let resolved3 = cache.lookup("Paul", Some(&ch3)).unwrap();
+        assert!(!resolved3.aliases.iter().any(|a| a == "Muad'Dib"));
+
+        let ch5 = ReadingPosition { chapter_index: 5, chapter_pct: 0.1, page: 120, ..ReadingPosition::default() };
+        let resolved5 = cache.lookup("Muad'Dib", Some(&ch5)).unwrap();
+        assert!(resolved5.aliases.iter().any(|a| a == "Muad'Dib"));
     }
 }

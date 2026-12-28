@@ -54,6 +54,8 @@ pub struct ZLibConfig {
     pub password: String,
     pub language: String,
     pub format: String,
+    #[serde(default)]
+    pub koreader_imported: bool,
 }
 
 impl Default for ZLibConfig {
@@ -67,6 +69,7 @@ impl Default for ZLibConfig {
             password: String::new(),
             language: String::new(),
             format: "epub".to_owned(),
+            koreader_imported: false,
         }
     }
 }
@@ -88,13 +91,13 @@ impl ZLibConfig {
         store.root().join(CONFIG_FILE)
     }
 
-    /// Loads saved config; if unauthenticated, performs a read-only import from
-    /// `zenverso/data/koreader/` and `/mnt/us/koreader/` when KOReader Z-Library
-    /// credentials exist.
+    /// Loads saved config; if unauthenticated and not previously imported/signed out,
+    /// performs a one-time read-only import from `zenverso/data/koreader/` and
+    /// `/mnt/us/koreader/` when KOReader Z-Library credentials exist.
     pub fn load(store: &Store) -> Self {
         let path = Self::path(store);
         let mut cfg: Self = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        if !cfg.has_auth() {
+        if !cfg.has_auth() && !cfg.has_email_password() && !cfg.koreader_imported {
             let mut roots = vec![host::home(store)];
             if let Some(ko) = host::koreader()
                 && !roots.contains(&ko)
@@ -131,9 +134,10 @@ impl ZLibConfig {
                         changed = true;
                     }
                     if changed {
+                        cfg.koreader_imported = true;
                         let _ = cfg.save(store);
                     }
-                    if cfg.has_auth() {
+                    if cfg.has_auth() || cfg.has_email_password() {
                         break;
                     }
                 }
@@ -341,6 +345,25 @@ fn candidate_domains(cfg: &ZLibConfig) -> Vec<String> {
     out
 }
 
+fn looks_like_html_bytes(body: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&body[..body.len().min(256)]);
+    let trimmed = head.trim_start().to_ascii_lowercase();
+    trimmed.starts_with("<!doctype html") || trimmed.starts_with("<html")
+}
+
+fn should_try_next_domain(status: u16, body: &[u8]) -> bool {
+    if looks_like_bot_challenge(body) {
+        return true;
+    }
+    if (300..400).contains(&status) || status == 403 || status >= 500 {
+        return true;
+    }
+    if looks_like_html_bytes(body) {
+        return true;
+    }
+    false
+}
+
 fn get_json(cfg: &ZLibConfig, path: &str) -> Result<serde_json::Value> {
     let headers = auth_headers(cfg);
     let refs = header_refs(&headers);
@@ -352,6 +375,10 @@ fn get_json(cfg: &ZLibConfig, path: &str) -> Result<serde_json::Value> {
             Ok(ans) => {
                 if looks_like_bot_challenge(&ans.body) {
                     last_err = Some(anyhow!("domain {base} requires browser verification"));
+                    continue;
+                }
+                if should_try_next_domain(ans.status, &ans.body) {
+                    last_err = Some(anyhow!("domain {base} returned HTTP {}", ans.status));
                     continue;
                 }
                 return parse_eapi_json(&ans.body, ans.status);
@@ -375,6 +402,10 @@ fn post_form_json(cfg: &ZLibConfig, path: &str, form: &[(&str, &str)]) -> Result
             Ok(ans) => {
                 if looks_like_bot_challenge(&ans.body) {
                     last_err = Some(anyhow!("domain {base} requires browser verification"));
+                    continue;
+                }
+                if should_try_next_domain(ans.status, &ans.body) {
+                    last_err = Some(anyhow!("domain {base} returned HTTP {}", ans.status));
                     continue;
                 }
                 return parse_eapi_json(&ans.body, ans.status);
@@ -449,6 +480,7 @@ pub fn login(cfg: &ZLibConfig, email: &str, password: &str) -> Result<ZLibConfig
     updated.password = password.to_owned();
     updated.remix_userid = userid;
     updated.remix_userkey = userkey;
+    updated.koreader_imported = true;
     if let Some(domain) = val.get("domain").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
         updated.base_url = normalize_base_url(domain);
     }
@@ -463,6 +495,16 @@ fn ensure_session(cfg: &ZLibConfig) -> Result<ZLibConfig> {
         return login(cfg, &cfg.email, &cfg.password);
     }
     bail!("Sign in to Z-Library first (tap Account & Filters above)")
+}
+
+/// Ensures `cfg` has valid session tokens, persisting freshly logged-in tokens
+/// back to `zen-zlibrary.json` so subsequent calls don't re-login every time.
+pub fn ensure_session_saved(cfg: &ZLibConfig, store: &Store) -> Result<ZLibConfig> {
+    let active = ensure_session(cfg)?;
+    if active != *cfg {
+        let _ = active.save(store);
+    }
+    Ok(active)
 }
 
 pub fn search(cfg: &ZLibConfig, query: &str, page: u32) -> Result<Vec<BookItem>> {
@@ -592,7 +634,7 @@ fn fetch_zlib_page_description(cfg: &ZLibConfig, href: &str) -> Option<String> {
         Duration::from_secs(15),
         true,
     );
-    let ans = client.get_answer(&url, &refs, 1024 * 1024).ok()?;
+    let ans = client.get_headers_follow(&url, &refs, 1024 * 1024).ok()?;
     if ans.status >= 400 || looks_like_bot_challenge(&ans.body) {
         return None;
     }
@@ -600,15 +642,64 @@ fn fetch_zlib_page_description(cfg: &ZLibConfig, href: &str) -> Option<String> {
     extract_html_book_description(&html)
 }
 
+fn decode_basic_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&nbsp;", " ")
+}
+
+fn extract_meta_attr(tag: &str, name: &str) -> Option<String> {
+    let low = tag.to_ascii_lowercase();
+    for quote in ['"', '\''] {
+        let pat = format!("{name}={quote}");
+        if let Some(pos) = low.find(&pat) {
+            let start = pos + pat.len();
+            if let Some(end) = tag[start..].find(quote) {
+                return Some(decode_basic_entities(tag[start..start + end].trim()));
+            }
+        }
+    }
+    None
+}
+
+fn extract_balanced_div(after_open_gt: &str) -> Option<&str> {
+    let low = after_open_gt.to_ascii_lowercase();
+    let mut depth = 1usize;
+    let mut cursor = 0usize;
+    while cursor < low.len() {
+        let next_open = low[cursor..].find("<div").map(|i| cursor + i);
+        let next_close = low[cursor..].find("</div").map(|i| cursor + i);
+        match (next_open, next_close) {
+            (Some(o), Some(c)) if o < c => {
+                depth += 1;
+                cursor = o + 4;
+            }
+            (_, Some(c)) => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&after_open_gt[..c]);
+                }
+                cursor = c + 5;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 fn extract_html_book_description(html: &str) -> Option<String> {
-    // Prefer Z-Library's dedicated #bookDescriptionBox div.
+    // Prefer Z-Library's dedicated #bookDescriptionBox div (handling nested <div>s).
     for marker in ["id=\"bookDescriptionBox\"", "id='bookDescriptionBox'", "class=\"bookDescriptionBox\""] {
         if let Some(pos) = html.find(marker) {
             let after = &html[pos..];
             if let Some(gt) = after.find('>') {
                 let inner = &after[gt + 1..];
-                if let Some(end) = inner.find("</div>") {
-                    let snippet = inner[..end].trim();
+                if let Some(body) = extract_balanced_div(inner) {
+                    let snippet = body.trim();
                     if snippet.len() >= 25 {
                         return Some(snippet.to_owned());
                     }
@@ -616,20 +707,21 @@ fn extract_html_book_description(html: &str) -> Option<String> {
             }
         }
     }
-    // Fallback: <meta name="description" content="..."> or og:description
-    for needle in ["property=\"og:description\"", "name=\"description\""] {
-        if let Some(pos) = html.find(needle) {
-            let tag_end = html[pos..].find('>').map_or(html.len(), |i| pos + i);
-            let tag = &html[pos..tag_end];
-            if let Some(cpos) = tag.find("content=\"") {
-                let rest = &tag[cpos + 9..];
-                if let Some(end) = rest.find('"') {
-                    let text = rest[..end].trim();
-                    if text.len() >= 40 && !text.to_ascii_lowercase().contains("download books for free") {
-                        return Some(text.to_owned());
-                    }
-                }
-            }
+    // Fallback: <meta name="description" content="..."> or og:description in any attribute order.
+    let mut cursor = 0usize;
+    while let Some(pos) = html[cursor..].find("<meta") {
+        let start = cursor + pos;
+        let Some(end_rel) = html[start..].find('>') else { break };
+        let tag = &html[start..start + end_rel + 1];
+        cursor = start + end_rel + 1;
+        let prop = extract_meta_attr(tag, "property").unwrap_or_default();
+        let name = extract_meta_attr(tag, "name").unwrap_or_default();
+        if (prop.eq_ignore_ascii_case("og:description") || name.eq_ignore_ascii_case("description"))
+            && let Some(text) = extract_meta_attr(tag, "content")
+            && text.len() >= 40
+            && !text.to_ascii_lowercase().contains("download books for free")
+        {
+            return Some(text);
         }
     }
     None
@@ -680,7 +772,7 @@ pub fn parse_google_books_enrichment(
     let items = val.get("items")?.as_array()?;
     let mut best: Option<(i32, BookItem)> = None;
     for item in items {
-        let v = item.get("volumeInfo")?;
+        let Some(v) = item.get("volumeInfo") else { continue };
         let title = json_string(&v["title"]);
         if title.is_empty() {
             continue;
@@ -770,7 +862,6 @@ fn enrich_open_library(book: &BookItem) -> Option<BookItem> {
     let clean_title = clean_lookup_title(&book.title);
     let first_author = primary_author(&book.author);
     let fields = "key,title,author_name,first_publish_year,number_of_pages_median,publisher,isbn,subject,cover_i,ratings_average,ratings_count";
-    let mut query_params: Vec<(&str, &str)> = vec![("limit", "5"), ("fields", fields)];
     let isbn_q = if !book.isbn13.is_empty() {
         book.isbn13.as_str()
     } else if !book.isbn10.is_empty() {
@@ -778,17 +869,29 @@ fn enrich_open_library(book: &BookItem) -> Option<BookItem> {
     } else {
         ""
     };
+    let mut attempts: Vec<Vec<(&str, &str)>> = Vec::new();
     if !isbn_q.is_empty() {
-        query_params.push(("isbn", isbn_q));
-    } else {
-        query_params.push(("title", clean_title.as_str()));
+        attempts.push(vec![("limit", "5"), ("fields", fields), ("isbn", isbn_q)]);
+    }
+    if !clean_title.is_empty() {
+        let mut by_title = vec![("limit", "5"), ("fields", fields), ("title", clean_title.as_str())];
         if !first_author.is_empty() {
-            query_params.push(("author", first_author.as_str()));
+            by_title.push(("author", first_author.as_str()));
+        }
+        attempts.push(by_title);
+    }
+    let mut found = None;
+    for params in attempts {
+        let Ok(body) = client.get_query("https://openlibrary.org/search.json", &params, 2 * 1024 * 1024) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_slice::<serde_json::Value>(&body) else { continue };
+        if let Some(hit) = parse_open_library_doc(&val, &clean_title, &first_author) {
+            found = Some(hit);
+            break;
         }
     }
-    let body = client.get_query("https://openlibrary.org/search.json", &query_params, 2 * 1024 * 1024).ok()?;
-    let val: serde_json::Value = serde_json::from_slice(&body).ok()?;
-    let (work_key, mut out) = parse_open_library_doc(&val, &clean_title, &first_author)?;
+    let (work_key, mut out) = found?;
     if !work_key.is_empty() {
         let work_url = format!("https://openlibrary.org{work_key}.json");
         if let Ok(wbody) = client.get_query(&work_url, &[], 1024 * 1024)
@@ -922,12 +1025,17 @@ fn primary_author(raw: &str) -> String {
 
 fn match_score(target_title: &str, target_author: &str, cand_title: &str, cand_authors: &str) -> i32 {
     let fold = |s: &str| -> String {
-        s.chars()
-            .map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { ' ' })
-            .collect::<String>()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
+        let mut out = String::with_capacity(s.len());
+        for c in s.chars() {
+            if c.is_alphanumeric() {
+                for lc in c.to_lowercase() {
+                    out.push(lc);
+                }
+            } else {
+                out.push(' ');
+            }
+        }
+        out.split_whitespace().collect::<Vec<_>>().join(" ")
     };
     let tt = fold(target_title);
     let ct = fold(cand_title);
@@ -1000,15 +1108,25 @@ pub fn expected_download_path(book: &BookItem, dir: &Path) -> PathBuf {
 /// Resolves the download link via `/eapi/book/{id}/{hash}/file`, downloads the
 /// file, validates it, and writes it atomically into `dir`.
 pub fn download(cfg: &ZLibConfig, book: &BookItem, dir: &Path) -> Result<PathBuf> {
+    ensure!(!book.id.trim().is_empty() && !book.hash.trim().is_empty(), "book is missing Z-Library id/hash");
     let active = ensure_session(cfg)?;
     let path = format!("/eapi/book/{}/{}/file", book.id, book.hash);
     let val = get_json(&active, &path)?;
-    let link = val
+    let raw_link = val
         .get("file")
         .and_then(|f| f.get("downloadLink"))
         .and_then(|v| v.as_str())
         .or_else(|| val.get("downloadLink").and_then(|v| v.as_str()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .context("Z-Library did not provide a download link (check daily download limit)")?;
+    let link = if raw_link.starts_with('/') {
+        format!("{}{raw_link}", active.normalized_base())
+    } else if raw_link.starts_with("http://") || raw_link.starts_with("https://") {
+        raw_link.to_owned()
+    } else {
+        bail!("Z-Library returned an invalid download link");
+    };
     let ext = val
         .get("file")
         .and_then(|f| f.get("extension"))
@@ -1020,8 +1138,12 @@ pub fn download(cfg: &ZLibConfig, book: &BookItem, dir: &Path) -> Result<PathBuf
     ensure!(!to.exists(), "already on this device");
     let download_client =
         Client::named("ZLibrary/1.11.4 (Android)", Duration::from_secs(20), Duration::from_secs(600), false);
-    let ans = download_client.get_headers_follow(link, &[], BOOK_LIMIT).map_err(|e| anyhow!("{e}"))?;
+    let ans = download_client.get_headers_follow(&link, &[], BOOK_LIMIT).map_err(|e| anyhow!("{e}"))?;
     ensure!(ans.status < 400 && !ans.body.is_empty(), "download failed (HTTP {})", ans.status);
+    ensure!(
+        !looks_like_html_bytes(&ans.body) && !looks_like_bot_challenge(&ans.body),
+        "Z-Library returned a web page instead of the book file (check daily download limit)"
+    );
     if ext.eq_ignore_ascii_case("epub") {
         ensure!(ans.body.starts_with(b"PK\x03\x04"), "Z-Library didn't return a valid EPUB file");
     } else if ext.eq_ignore_ascii_case("pdf") {
@@ -1081,26 +1203,26 @@ pub fn parse_identifiers(raw: &str) -> (String, String, String) {
             continue;
         }
         let cleaned: String = token.chars().filter(|c| *c != '-').collect();
+        if !cleaned.is_ascii() {
+            continue;
+        }
         if cleaned.len() == 13
-            && cleaned.chars().all(|c| c.is_ascii_digit())
+            && cleaned.bytes().all(|b| b.is_ascii_digit())
             && (cleaned.starts_with("978") || cleaned.starts_with("979"))
         {
             if isbn13.is_empty() {
                 isbn13 = cleaned;
             }
         } else if cleaned.len() == 10
-            && cleaned[..9].chars().all(|c| c.is_ascii_digit())
-            && cleaned.as_bytes()[9].is_ascii_digit()
-            || (cleaned.len() == 10
-                && cleaned[..9].chars().all(|c| c.is_ascii_digit())
-                && matches!(cleaned.as_bytes()[9], b'X' | b'x'))
+            && cleaned.as_bytes()[..9].iter().all(u8::is_ascii_digit)
+            && (cleaned.as_bytes()[9].is_ascii_digit() || matches!(cleaned.as_bytes()[9], b'X' | b'x'))
         {
             if isbn10.is_empty() {
                 isbn10 = cleaned.to_ascii_uppercase();
             }
         } else if cleaned.len() == 10
             && cleaned.starts_with('B')
-            && cleaned.chars().all(|c| c.is_ascii_alphanumeric())
+            && cleaned.bytes().all(|b| b.is_ascii_alphanumeric())
             && asin.is_empty()
         {
             asin = cleaned.to_ascii_uppercase();
@@ -1246,27 +1368,27 @@ pub fn parse_booklists(val: &serde_json::Value) -> Vec<Booklist> {
 /// and JSON/Lua variants).
 pub fn import_from_koreader(ko_home: &Path) -> Option<ZLibConfig> {
     let candidates = [
-        ko_home.join("plugins/zlibrary.koplugin/zlibrary_credentials.lua"),
-        ko_home.join("settings/zlibrary.lua"),
-        ko_home.join("settings/zlibrary.json"),
-        ko_home.join("settings/zlibrary_settings.lua"),
-        ko_home.join("settings/zlibrary_config.json"),
-        ko_home.join("plugins/zlibrary.koplugin/config.json"),
-        ko_home.join("plugins/zlibrary.koplugin/settings.lua"),
-        ko_home.join("settings.reader.lua"),
+        (ko_home.join("plugins/zlibrary.koplugin/zlibrary_credentials.lua"), false),
+        (ko_home.join("settings/zlibrary.lua"), false),
+        (ko_home.join("settings/zlibrary.json"), false),
+        (ko_home.join("settings/zlibrary_settings.lua"), false),
+        (ko_home.join("settings/zlibrary_config.json"), false),
+        (ko_home.join("plugins/zlibrary.koplugin/config.json"), false),
+        (ko_home.join("plugins/zlibrary.koplugin/settings.lua"), false),
+        (ko_home.join("settings.reader.lua"), true),
     ];
-    for path in candidates {
+    for (path, global_file) in candidates {
         let Ok(raw) = std::fs::read_to_string(&path) else { continue };
-        if let Some(cfg) = parse_imported_credentials(&raw) {
+        if let Some(cfg) = parse_imported_credentials(&raw, global_file) {
             return Some(cfg);
         }
     }
     None
 }
 
-fn parse_imported_credentials(raw: &str) -> Option<ZLibConfig> {
-    // JSON first
-    if let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) {
+fn parse_imported_credentials(raw: &str, global_file: bool) -> Option<ZLibConfig> {
+    // JSON first (dedicated files only; settings.reader.lua is Lua).
+    if !global_file && let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) {
         let obj = val.get("zlibrary").unwrap_or(&val);
         let uid = first_json_str(obj, &["zlib_user_id", "userId", "remix_userid", "userid", "user_id"]);
         let key = first_json_str(obj, &["zlib_user_key", "userKey", "remix_userkey", "userkey", "user_key"]);
@@ -1294,15 +1416,36 @@ fn parse_imported_credentials(raw: &str) -> Option<ZLibConfig> {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let uid = extract_lua_field(&uncommented, &["zlib_user_id", "userId", "remix_userid", "userid", "user_id"]);
-    let key = extract_lua_field(&uncommented, &["zlib_user_key", "userKey", "remix_userkey", "userkey", "user_key"]);
-    let email = extract_lua_field(&uncommented, &["zlibrary_username", "email", "zlibrary_email"]);
-    let password = extract_lua_field(&uncommented, &["zlibrary_password", "password"]);
+    struct LuaKeys {
+        uid: &'static [&'static str],
+        key: &'static [&'static str],
+        email: &'static [&'static str],
+        pass: &'static [&'static str],
+        domain: &'static [&'static str],
+    }
+    let keys = if global_file {
+        LuaKeys {
+            uid: &["zlib_user_id", "remix_userid", "zlibrary_userid"],
+            key: &["zlib_user_key", "remix_userkey", "zlibrary_userkey"],
+            email: &["zlibrary_username", "zlibrary_email"],
+            pass: &["zlibrary_password"],
+            domain: &["zlibrary_base_url", "zlibrary_url", "zlibrary_domain"],
+        }
+    } else {
+        LuaKeys {
+            uid: &["zlib_user_id", "userId", "remix_userid", "userid", "user_id"],
+            key: &["zlib_user_key", "userKey", "remix_userkey", "userkey", "user_key"],
+            email: &["zlibrary_username", "email", "zlibrary_email"],
+            pass: &["zlibrary_password", "password"],
+            domain: &["zlibrary_base_url", "baseUrl", "base_url", "domain", "endpoint", "mirror", "zlibrary_url"],
+        }
+    };
+    let uid = extract_lua_field(&uncommented, keys.uid);
+    let key = extract_lua_field(&uncommented, keys.key);
+    let email = extract_lua_field(&uncommented, keys.email);
+    let password = extract_lua_field(&uncommented, keys.pass);
     if (!uid.is_empty() && !key.is_empty()) || (!email.is_empty() && !password.is_empty()) {
-        let domain = extract_lua_field(
-            &uncommented,
-            &["zlibrary_base_url", "baseUrl", "base_url", "domain", "endpoint", "mirror", "zlibrary_url"],
-        );
+        let domain = extract_lua_field(&uncommented, keys.domain);
         return Some(ZLibConfig {
             base_url: if domain.is_empty() { DEFAULT_DOMAINS[0].to_owned() } else { normalize_base_url(&domain) },
             remix_userid: uid,
@@ -1353,6 +1496,7 @@ fn parse_lua_scalar(s: &str) -> Option<String> {
     let bytes = s.as_bytes();
     let first = *bytes.first()?;
     if first == b'"' || first == b'\'' {
+        let quote = first as char;
         let mut out = String::new();
         let mut escaped = false;
         for ch in s[1..].chars() {
@@ -1361,7 +1505,7 @@ fn parse_lua_scalar(s: &str) -> Option<String> {
                 escaped = false;
             } else if ch == '\\' {
                 escaped = true;
-            } else if ch as u8 == first {
+            } else if ch == quote {
                 return Some(out);
             } else {
                 out.push(ch);
@@ -1419,6 +1563,7 @@ mod tests {
 
         let json_cfg = parse_imported_credentials(
             r#"{"remix_userid": 777, "remix_userkey": "tok", "base_url": "https://z-library.sk"}"#,
+            false,
         )
         .unwrap();
         assert_eq!(json_cfg.remix_userid, "777");
@@ -1427,12 +1572,20 @@ mod tests {
         // Official ZlibraryKO/zlibrary.koplugin keys + commented template lines
         let ko_cfg = parse_imported_credentials(
             "-- [\"zlib_user_id\"] = \"ignored\"\nreturn {\n  [\"zlib_user_id\"] = \"55511\",\n  [\"zlib_user_key\"] = \"livekey\",\n  [\"zlibrary_base_url\"] = \"https://1lib.sk\",\n  [\"zlibrary_username\"] = \"reader@example.com\",\n}\n",
+            false,
         )
         .unwrap();
         assert_eq!(ko_cfg.remix_userid, "55511");
         assert_eq!(ko_cfg.remix_userkey, "livekey");
         assert_eq!(ko_cfg.base_url, "https://1lib.sk");
         assert_eq!(ko_cfg.email, "reader@example.com");
+
+        // Global settings.reader.lua must NOT steal unrelated plugin email/password keys!
+        let unrelated = parse_imported_credentials(
+            "return {\n  [\"email\"] = \"other@plugin.test\",\n  [\"password\"] = \"secret\",\n}\n",
+            true,
+        );
+        assert!(unrelated.is_none());
     }
 
     #[test]
@@ -1503,6 +1656,8 @@ mod tests {
             parse_identifiers("978-0441172719, 0441172717, B00B7NPRY8"),
             ("9780441172719".into(), "0441172717".into(), "B00B7NPRY8".into())
         );
+        // Non-ASCII 10-byte identifier must never panic when slicing.
+        assert_eq!(parse_identifiers("日本語1"), (String::new(), String::new(), String::new()));
 
         let sparse = BookItem {
             id: "101".into(),
@@ -1549,10 +1704,16 @@ mod tests {
         assert_eq!(merged.rating_count, 3210);
         assert_eq!(merged.cover, "https://books.google.com/cover.jpg");
 
-        let html = r#"<html><body><div id="bookDescriptionBox">A sweeping science fiction epic of desert politics.</div></body></html>"#;
+        let html = r#"<html><body><div id="bookDescriptionBox"><div>Nested intro.</div> A sweeping science fiction epic of desert politics.</div></body></html>"#;
         assert_eq!(
             extract_html_book_description(html).as_deref(),
-            Some("A sweeping science fiction epic of desert politics.")
+            Some("<div>Nested intro.</div> A sweeping science fiction epic of desert politics.")
+        );
+
+        let meta_html = r#"<html><head><meta content="War &amp; Peace in the desert — an unforgettable saga." property="og:description"></head></html>"#;
+        assert_eq!(
+            extract_html_book_description(meta_html).as_deref(),
+            Some("War & Peace in the desert — an unforgettable saga.")
         );
     }
 }

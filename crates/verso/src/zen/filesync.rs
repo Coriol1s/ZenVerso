@@ -26,16 +26,8 @@ const KEEP_AWAKE_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Top-level or nested paths inside `/mnt/us` that FileSync must NEVER modify,
 /// overwrite, rename, or delete.
-pub const PROTECTED_PREFIXES: [&str; 8] = [
-    "kmc",
-    "libkh",
-    "privesc_marker",
-    "JAILBROKEN",
-    "koreader",
-    "ZenReader.sh",
-    "KOReader.sh",
-    "documents/Downloads",
-];
+pub const PROTECTED_PREFIXES: [&str; 8] =
+    ["kmc", "libkh", "privesc_marker", "JAILBROKEN", "koreader", "ZenReader.sh", "KOReader.sh", "documents/Downloads"];
 
 /// Returns true if `rel` (slash-separated path relative to `/mnt/us`) falls
 /// inside any protected path.
@@ -101,8 +93,7 @@ impl FileSyncServer {
         let stop = Arc::new(AtomicBool::new(false));
         let status = Arc::new(Mutex::new(FileSyncStatus::default()));
 
-        let listener = TcpListener::bind(("0.0.0.0", DEFAULT_PORT))
-            .or_else(|_| TcpListener::bind(("0.0.0.0", 0)));
+        let listener = TcpListener::bind(("0.0.0.0", DEFAULT_PORT)).or_else(|_| TcpListener::bind(("0.0.0.0", 0)));
 
         let (listener, port) = match listener {
             Ok(l) => {
@@ -128,8 +119,15 @@ impl FileSyncServer {
             std::thread::Builder::new()
                 .name("zen-filesync".into())
                 .spawn(move || {
-                    // Wait briefly for Wi-Fi IP if needed.
-                    let ip = wait_for_ip(&stop_bg, Duration::from_secs(12));
+                    // Wait briefly for a real LAN Wi-Fi IP (never show bogus 127.0.0.1 QR!).
+                    let Some(ip) = wait_for_ip(&stop_bg, Duration::from_secs(12)) else {
+                        let mut st = status_bg.lock_unpoisoned();
+                        st.running = false;
+                        st.error = Some("No Wi-Fi IP found — connect to Wi-Fi and reopen FileSync".to_owned());
+                        drop(st);
+                        waker_bg.wake();
+                        return;
+                    };
                     let url = format!("http://{ip}:{port}");
                     {
                         let mut st = status_bg.lock_unpoisoned();
@@ -198,18 +196,18 @@ impl Drop for FileSyncServer {
     }
 }
 
-fn wait_for_ip(stop: &AtomicBool, wait: Duration) -> Ipv4Addr {
+fn wait_for_ip(stop: &AtomicBool, wait: Duration) -> Option<Ipv4Addr> {
     let deadline = Instant::now() + wait;
     while !stop.load(Ordering::Relaxed) {
         if let Some(ip) = detect_local_ip() {
-            return ip;
+            return Some(ip);
         }
         if Instant::now() >= deadline {
             break;
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    Ipv4Addr::LOCALHOST
+    None
 }
 
 fn detect_local_ip() -> Option<Ipv4Addr> {
@@ -246,8 +244,14 @@ fn handle_connection(
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
 
-    let Some((req, leftover)) = read_request_head(&mut stream) else { return };
-    let mut req = req;
+    let (mut req, leftover) = match read_request_head(&mut stream) {
+        Ok(Some(pair)) => pair,
+        Ok(None) => return,
+        Err((code, msg)) => {
+            let _ = send_error(&mut stream, code, msg);
+            return;
+        }
+    };
     req.client = addr.ip();
 
     match (req.method, req.path.as_str()) {
@@ -269,13 +273,33 @@ fn handle_connection(
             let raw = req.param("path").unwrap_or_default();
             match resolve_path(root, &raw) {
                 Ok((full, _)) if full.is_file() => {
-                    let name = full.file_name().unwrap_or_default().to_string_lossy().replace('"', "_");
-                    if let Ok(bytes) = std::fs::read(&full) {
-                        let extra = format!("Content-Disposition: attachment; filename=\"{name}\"\r\n");
-                        let _ = send_response_extra(&mut stream, 200, "application/octet-stream", &extra, &bytes);
-                        push_log(status, waker, format!("Downloaded {name}"));
-                    } else {
-                        let _ = send_error(&mut stream, 500, "Couldn't read file");
+                    let raw_name = full.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    let ascii_name: String = raw_name
+                        .chars()
+                        .map(|c| if c.is_ascii_graphic() && !matches!(c, '"' | '\\' | ';') { c } else { '_' })
+                        .collect();
+                    let utf8_name =
+                        percent_encoding::utf8_percent_encode(&raw_name, percent_encoding::NON_ALPHANUMERIC)
+                            .to_string();
+                    match std::fs::File::open(&full).and_then(|f| f.metadata().map(|m| (f, m.len()))) {
+                        Ok((mut file, len)) => {
+                            let head = format!(
+                                "HTTP/1.1 200 OK\r\n\
+                                 Content-Type: application/octet-stream\r\n\
+                                 Content-Length: {len}\r\n\
+                                 Connection: close\r\n\
+                                 Content-Disposition: attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{utf8_name}\r\n\r\n"
+                            );
+                            if stream.write_all(head.as_bytes()).is_ok()
+                                && std::io::copy(&mut file, &mut stream).is_ok()
+                                && stream.flush().is_ok()
+                            {
+                                push_log(status, waker, format!("Downloaded {raw_name}"));
+                            }
+                        }
+                        Err(_) => {
+                            let _ = send_error(&mut stream, 500, "Couldn't read file");
+                        }
                     }
                 }
                 _ => {
@@ -343,23 +367,27 @@ fn handle_connection(
     }
 }
 
-fn read_request_head(stream: &mut TcpStream) -> Option<(Request, Vec<u8>)> {
+type HeadResult = std::result::Result<Option<(Request, Vec<u8>)>, (u16, &'static str)>;
+
+fn read_request_head(stream: &mut TcpStream) -> HeadResult {
     let mut buf = Vec::with_capacity(2048);
     let mut chunk = [0u8; 2048];
     loop {
-        let n = stream.read(&mut chunk).ok()?;
+        let Ok(n) = stream.read(&mut chunk) else { return Ok(None) };
         if n == 0 {
-            return None;
+            return Ok(None);
         }
         buf.extend_from_slice(&chunk[..n]);
         if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             let head = &buf[..pos + 4];
             let leftover = buf[pos + 4..].to_vec();
-            let req = http::parse_head(head).ok()?;
-            return Some((req, leftover));
+            return match http::parse_head(head) {
+                Ok(req) => Ok(Some((req, leftover))),
+                Err(_) => Err((400, "Bad HTTP request")),
+            };
         }
         if buf.len() > http::MAX_HEAD {
-            return None;
+            return Err((400, "HTTP header too large"));
         }
     }
 }
@@ -383,7 +411,7 @@ fn list_dir_json(root: &Path, raw_rel: &str) -> Result<String> {
             "path": child_rel,
             "is_dir": is_dir,
             "size": size,
-            "protected": is_protected(&child_rel),
+            "protected": touches_protected_tree(&child_rel),
         }));
     }
     entries.sort_by(|a, b| {
@@ -439,6 +467,15 @@ fn rename_entry(root: &Path, raw_from: &str, raw_to: &str) -> Result<(String, St
     Ok((from_rel, to_rel))
 }
 
+struct TempCleanup(Option<PathBuf>);
+impl Drop for TempCleanup {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 fn handle_upload(
     stream: &mut TcpStream,
     req: &Request,
@@ -448,7 +485,7 @@ fn handle_upload(
     name_param: &str,
     stop: &AtomicBool,
 ) -> Result<String> {
-    ensure!(req.content_length > 0 && req.content_length <= MAX_UPLOAD, "invalid upload size");
+    ensure!(req.content_length <= MAX_UPLOAD, "upload exceeds 512 MB limit");
     let clean_name = Path::new(name_param)
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
@@ -461,10 +498,17 @@ fn handle_upload(
     };
     let (dest, rel) = resolve_path(root, &rel)?;
     ensure!(!is_protected(&rel), "cannot upload into protected Kindle path");
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
+    let parent = dest.parent().context("invalid upload destination")?;
+    std::fs::create_dir_all(parent)?;
+
+    if req.expect_continue {
+        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+        stream.flush()?;
     }
-    let tmp = dest.with_extension("filesync.part");
+
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let tmp = parent.join(format!(".filesync.{nanos}.part"));
+    let mut guard = TempCleanup(Some(tmp.clone()));
     let mut file = std::fs::File::create(&tmp)?;
     let mut remaining = req.content_length;
     let take_left = (leftover.len() as u64).min(remaining) as usize;
@@ -484,6 +528,7 @@ fn handle_upload(
     file.sync_all()?;
     drop(file);
     std::fs::rename(&tmp, &dest)?;
+    guard.0 = None;
     Ok(rel)
 }
 
@@ -541,7 +586,7 @@ const INDEX_HTML: &str = r#"<!doctype html>
   ul { list-style: none; padding: 0; margin: 0; background: #fff; border-radius: 10px; border: 1px solid #ddd; }
   li { display: flex; align-items: center; justify-content: space-between; padding: 12px; border-bottom: 1px solid #eee; gap: 10px; }
   li:last-child { border-bottom: 0; }
-  .name { flex: 1; font-size: 16px; cursor: pointer; word-break: break-word; }
+  .name { flex: 1; font-size: 16px; cursor: pointer; word-break: break-word; color: inherit; text-decoration: none; }
   .meta { color: #666; font-size: 13px; white-space: nowrap; }
   .acts { display: flex; gap: 6px; }
   .msg { margin: 8px 0; font-size: 14px; color: #333; }
@@ -560,34 +605,52 @@ const INDEX_HTML: &str = r#"<!doctype html>
   <ul id="list"></ul>
 <script>
 let cwd = '';
+async function apiJson(url, opts) {
+  const r = await fetch(url, opts);
+  let data = {};
+  try { data = await r.json(); } catch (_) {}
+  if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+  return data;
+}
 async function load(path) {
   cwd = path || '';
   document.getElementById('cwd').textContent = '/mnt/us' + (cwd ? '/' + cwd : '');
-  const r = await fetch('/api/list?path=' + encodeURIComponent(cwd));
-  const data = await r.json();
-  if (!r.ok) { setMsg(data.error || 'Failed to list'); return; }
-  const ul = document.getElementById('list');
-  ul.innerHTML = '';
-  for (const e of data.entries) {
-    const li = document.createElement('li');
-    const name = document.createElement('span');
-    name.className = 'name';
-    name.textContent = (e.is_dir ? '📁 ' : '📄 ') + e.name + (e.protected ? ' (protected)' : '');
-    name.onclick = () => e.is_dir ? load(e.path) : window.open('/api/download?path=' + encodeURIComponent(e.path));
-    const meta = document.createElement('span');
-    meta.className = 'meta';
-    meta.textContent = e.is_dir ? '' : fmtSize(e.size);
-    const acts = document.createElement('span');
-    acts.className = 'acts';
-    if (!e.protected) {
-      const del = document.createElement('button');
-      del.className = 'sec';
-      del.textContent = 'Delete';
-      del.onclick = () => removeItem(e.path);
-      acts.appendChild(del);
+  try {
+    const data = await apiJson('/api/list?path=' + encodeURIComponent(cwd));
+    const ul = document.getElementById('list');
+    ul.innerHTML = '';
+    for (const e of data.entries) {
+      const li = document.createElement('li');
+      let name;
+      if (e.is_dir) {
+        name = document.createElement('span');
+        name.className = 'name';
+        name.textContent = '📁 ' + e.name + (e.protected ? ' (protected)' : '');
+        name.onclick = () => load(e.path);
+      } else {
+        name = document.createElement('a');
+        name.className = 'name';
+        name.href = '/api/download?path=' + encodeURIComponent(e.path);
+        name.download = e.name;
+        name.textContent = '📄 ' + e.name + (e.protected ? ' (protected)' : '');
+      }
+      const meta = document.createElement('span');
+      meta.className = 'meta';
+      meta.textContent = e.is_dir ? '' : fmtSize(e.size);
+      const acts = document.createElement('span');
+      acts.className = 'acts';
+      if (!e.protected) {
+        const del = document.createElement('button');
+        del.className = 'sec';
+        del.textContent = 'Delete';
+        del.onclick = () => removeItem(e.path);
+        acts.appendChild(del);
+      }
+      li.append(name, meta, acts);
+      ul.appendChild(li);
     }
-    li.append(name, meta, acts);
-    ul.appendChild(li);
+  } catch (err) {
+    setMsg('Error: ' + err.message);
   }
 }
 function goUp() {
@@ -595,28 +658,39 @@ function goUp() {
   const parts = cwd.split('/'); parts.pop(); load(parts.join('/'));
 }
 async function uploadFiles(files) {
-  for (const f of files) {
-    setMsg('Uploading ' + f.name + '…');
-    const r = await fetch('/api/upload?dir=' + encodeURIComponent(cwd) + '&name=' + encodeURIComponent(f.name), { method: 'POST', body: f });
-    const d = await r.json();
-    if (!r.ok) { setMsg('Error: ' + (d.error || r.status)); return; }
+  const picker = document.getElementById('picker');
+  try {
+    for (const f of files) {
+      setMsg('Uploading ' + f.name + '…');
+      await apiJson('/api/upload?dir=' + encodeURIComponent(cwd) + '&name=' + encodeURIComponent(f.name), { method: 'POST', body: f });
+    }
+    setMsg('Upload complete.');
+    await load(cwd);
+  } catch (err) {
+    setMsg('Error: ' + err.message);
+  } finally {
+    if (picker) picker.value = '';
   }
-  setMsg('Upload complete.');
-  load(cwd);
 }
 async function makeDir() {
   const n = prompt('Folder name:');
   if (!n) return;
   const p = cwd ? cwd + '/' + n : n;
-  const r = await fetch('/api/mkdir?path=' + encodeURIComponent(p), { method: 'POST' });
-  const d = await r.json();
-  if (!r.ok) setMsg(d.error || 'Failed'); else load(cwd);
+  try {
+    await apiJson('/api/mkdir?path=' + encodeURIComponent(p), { method: 'POST' });
+    await load(cwd);
+  } catch (err) {
+    setMsg('Error: ' + err.message);
+  }
 }
 async function removeItem(p) {
   if (!confirm('Delete ' + p + '?')) return;
-  const r = await fetch('/api/delete?path=' + encodeURIComponent(p), { method: 'DELETE' });
-  const d = await r.json();
-  if (!r.ok) setMsg(d.error || 'Failed'); else load(cwd);
+  try {
+    await apiJson('/api/delete?path=' + encodeURIComponent(p), { method: 'DELETE' });
+    await load(cwd);
+  } catch (err) {
+    setMsg('Error: ' + err.message);
+  }
 }
 function fmtSize(n) { return n > 1048576 ? (n/1048576).toFixed(1)+' MB' : n > 1024 ? (n/1024).toFixed(0)+' KB' : n+' B'; }
 function setMsg(t) { document.getElementById('msg').textContent = t; }

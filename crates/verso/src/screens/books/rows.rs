@@ -142,8 +142,11 @@ impl Books {
             return;
         } else if let Some(book) = self.grid_book(i) {
             self.draw_book_row(cx, book, inner, pressed, status, fg, sub);
-            // Store books take no tick (see `draw_tick`).
-            (selecting && !crate::library::format::is_store_book(&book.path)).then(|| Target::Book(book.id.clone()))
+            // Store books and Kindle Library entries take no tick (see `draw_tick`).
+            (selecting
+                && !crate::zen::kindle_lib::is_kindle_book_id(&book.id)
+                && !crate::library::format::is_store_book(&book.path))
+            .then(|| Target::Book(book.id.clone()))
         } else {
             return;
         };

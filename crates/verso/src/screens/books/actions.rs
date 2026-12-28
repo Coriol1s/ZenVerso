@@ -62,8 +62,9 @@ impl Books {
         {
             push(BookAction::RemoveFromHome, Icon::Close, "library-action-remove-home");
         }
-        // Store books are read-only: no Select, Move or Delete.
-        let store_book = self.book(&id).is_some_and(|b| crate::library::format::is_store_book(&b.path));
+        // Store books and Kindle Virtual Library entries are read-only: no Select, Move or Delete.
+        let store_book = crate::zen::kindle_lib::is_kindle_book_id(&id)
+            || self.book(&id).is_some_and(|b| crate::library::format::is_store_book(&b.path));
         if !self.is_home() && !store_book {
             push(BookAction::Select, Icon::SquareCheck, "library-action-select");
         }
@@ -89,7 +90,13 @@ impl Books {
         self.grid.on_gesture(&Gesture::Cancel(anchor));
     }
     /// "Add to" or "In" collection `i`, for a book's menu.
-    fn shelf_item(&self, i: usize, book: &std::path::Path, actions: &mut Vec<BookAction>, items: &mut Vec<(Option<Icon>, String)>) {
+    fn shelf_item(
+        &self,
+        i: usize,
+        book: &std::path::Path,
+        actions: &mut Vec<BookAction>,
+        items: &mut Vec<(Option<Icon>, String)>,
+    ) {
         let shelves = crate::zen::collections::Shelves::load(&self.store);
         let Some(c) = shelves.0.get(i) else { return };
         let (icon, text) = if shelves.has(&c.name, book) { (Icon::Check, "In") } else { (Icon::Bookmark, "Add to") };
@@ -126,7 +133,8 @@ impl Books {
                 if count == 1 {
                     cx.toast("Make more collections in Settings, Library, Collections", None);
                 }
-                let area = Rect { y: self.screen.y + cx.theme.top_bar, h: self.screen.h - cx.theme.top_bar, ..self.screen };
+                let area =
+                    Rect { y: self.screen.y + cx.theme.top_bar, h: self.screen.h - cx.theme.top_bar, ..self.screen };
                 let menu = PopupMenu::open(items, area.center(), area, cx.theme);
                 self.overlay = Some(Overlay::Menu(MenuTarget::Book(id, actions), menu));
             }

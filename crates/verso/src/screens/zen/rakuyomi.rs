@@ -39,6 +39,7 @@ enum Item {
     BackToList,
     ToggleSaved,
     Chapter(Chapter),
+    RetryPopular,
     CycleLang,
     ToggleDataSaver,
     EditSuwayomi,
@@ -47,9 +48,9 @@ enum Item {
 
 enum Done {
     Popular(anyhow::Result<Vec<Manga>>),
-    Search(anyhow::Result<Vec<Manga>>),
+    Search(u64, anyhow::Result<Vec<Manga>>),
     Chapters(String, anyhow::Result<Vec<Chapter>>),
-    Downloaded(Box<(Manga, Chapter)>, anyhow::Result<PathBuf>),
+    Downloaded(Box<(Manga, Chapter)>, anyhow::Result<(PathBuf, Option<Box<crate::library::Book>>)>),
 }
 
 pub struct RakuyomiScreen {
@@ -64,6 +65,9 @@ pub struct RakuyomiScreen {
     cfg: RakuyomiConfig,
     popular: Option<Result<Vec<Manga>, String>>,
     search_results: Option<Result<Vec<Manga>, String>>,
+    searching: bool,
+    search_gen: u64,
+    downloading: std::collections::HashSet<String>,
     selected: Option<Manga>,
     chapters: Option<Result<Vec<Chapter>, String>>,
     items: Vec<Item>,
@@ -97,6 +101,9 @@ impl RakuyomiScreen {
             cfg,
             popular: None,
             search_results: None,
+            searching: false,
+            search_gen: 0,
+            downloading: std::collections::HashSet::new(),
             selected: None,
             chapters: None,
             items: Vec::new(),
@@ -108,6 +115,15 @@ impl RakuyomiScreen {
         }
         this.rows(t);
         this
+    }
+
+    fn reset_search_field(&mut self) {
+        if self.input_mode != InputMode::Search {
+            self.input_mode = InputMode::Search;
+            self.field.placeholder = "Search manga…".into();
+            self.field.set_value("");
+            self.keyboard.set_submit("Search");
+        }
     }
 
     fn start_wifi_job(&mut self, tag: &'static str, work: impl FnOnce() -> Done + Send + 'static) {
@@ -145,11 +161,17 @@ impl RakuyomiScreen {
             rows.push(Row::new("‹ Back to manga").icon(Icon::ArrowLeft));
             items.push(Item::BackToList);
             let saved = self.cfg.in_library(&manga.id);
-            rows.push(
-                Row::new(manga.title.clone())
-                    .sub(if manga.author.is_empty() { manga.status.clone() } else { format!("{} · {}", manga.author, manga.status) })
-                    .value(if saved { "In Library ✓" } else { "+ Library" }),
-            );
+            let meta_sub = match (manga.author.trim(), manga.status.trim()) {
+                ("", "") => String::new(),
+                (a, "") => a.to_owned(),
+                ("", s) => s.to_owned(),
+                (a, s) => format!("{a} · {s}"),
+            };
+            rows.push(Row::new(manga.title.clone()).sub(meta_sub).value(if saved {
+                "In Library ✓"
+            } else {
+                "+ Library"
+            }));
             items.push(Item::ToggleSaved);
 
             match &self.chapters {
@@ -168,8 +190,21 @@ impl RakuyomiScreen {
                 Some(Ok(list)) => {
                     for ch in list {
                         let cached = rakuyomi::chapter_cbz_path(&self.store, manga, ch).is_file();
-                        let sub = format!("{} pages · {}", ch.pages, if cached { "Downloaded" } else { "Tap to download & read" });
-                        rows.push(Row::new(ch.display_title()).sub(sub).icon(if cached { Icon::BookOpen } else { Icon::Globe }));
+                        let dl_key = format!("{}|{}", manga.id, ch.id);
+                        let status = if cached {
+                            "Downloaded"
+                        } else if self.downloading.contains(&dl_key) {
+                            "Downloading…"
+                        } else {
+                            "Tap to download & read"
+                        };
+                        let sub =
+                            if ch.pages > 0 { format!("{} pages · {status}", ch.pages) } else { status.to_owned() };
+                        rows.push(Row::new(ch.display_title()).sub(sub).icon(if cached {
+                            Icon::BookOpen
+                        } else {
+                            Icon::Globe
+                        }));
                         items.push(Item::Chapter(ch.clone()));
                     }
                 }
@@ -182,7 +217,11 @@ impl RakuyomiScreen {
         match self.tab {
             MangaTab::Library => {
                 if self.cfg.library.is_empty() {
-                    rows.push(Row::new("No saved manga yet").sub("Browse Popular or Search and add manga to your library").dim());
+                    rows.push(
+                        Row::new("No saved manga yet")
+                            .sub("Browse Popular or Search and add manga to your library")
+                            .dim(),
+                    );
                     items.push(Item::Note);
                 } else {
                     for m in &self.cfg.library {
@@ -197,8 +236,8 @@ impl RakuyomiScreen {
                     items.push(Item::Note);
                 }
                 Some(Err(e)) => {
-                    rows.push(Row::new("Couldn't load catalog").sub(e.clone()).dim());
-                    items.push(Item::Note);
+                    rows.push(Row::new("Couldn't load catalog — tap to retry").sub(e.clone()).icon(Icon::Globe));
+                    items.push(Item::RetryPopular);
                 }
                 Some(Ok(list)) => {
                     for m in list {
@@ -208,12 +247,14 @@ impl RakuyomiScreen {
                 }
             },
             MangaTab::Search => match &self.search_results {
-                None if !self.jobs.is_empty() => {
+                None if self.searching => {
                     rows.push(Row::new("Searching manga…").dim());
                     items.push(Item::Note);
                 }
                 None => {
-                    rows.push(Row::new("Tap the search box above").sub("Searches MangaDex (or your Suwayomi server)").dim());
+                    rows.push(
+                        Row::new("Tap the search box above").sub("Searches MangaDex (or your Suwayomi server)").dim(),
+                    );
                     items.push(Item::Note);
                 }
                 Some(Err(e)) => {
@@ -299,14 +340,12 @@ impl Screen for RakuyomiScreen {
             self.selected = None;
             self.keyboard.visible = false;
             self.field.focused = false;
+            self.reset_search_field();
             self.page.list.page = 0;
-            if self.tab == MangaTab::Popular && self.popular.is_none() {
+            if self.tab == MangaTab::Popular && matches!(self.popular, None | Some(Err(_))) {
                 self.load_popular();
             }
             if self.tab == MangaTab::Search {
-                self.input_mode = InputMode::Search;
-                self.field.placeholder = "Search manga…".into();
-                self.keyboard.set_submit("Search");
                 self.field.focused = true;
                 self.keyboard.visible = true;
             }
@@ -334,11 +373,18 @@ impl Screen for RakuyomiScreen {
                 self.selected = None;
                 self.rows(cx.theme);
             }
+            Some(Item::RetryPopular) => {
+                self.load_popular();
+                self.rows(cx.theme);
+            }
             Some(Item::ToggleSaved) => {
                 if let Some(m) = self.selected.clone() {
                     let added = self.cfg.toggle_library(&m);
                     let _ = self.cfg.save(&self.store);
-                    cx.toast(if added { "Added to Manga library" } else { "Removed from Manga library" }, Some(Icon::Check));
+                    cx.toast(
+                        if added { "Added to Manga library" } else { "Removed from Manga library" },
+                        Some(Icon::Check),
+                    );
                     self.rows(cx.theme);
                 }
             }
@@ -346,14 +392,28 @@ impl Screen for RakuyomiScreen {
                 if let Some(manga) = self.selected.clone() {
                     let ch = ch.clone();
                     let cbz = rakuyomi::chapter_cbz_path(&self.store, &manga, &ch);
+                    let display_title = format!("{} — {}", manga.title, ch.display_title());
                     if cbz.is_file() {
-                        let book = rakuyomi::book_for_cbz(cbz, &manga, &ch);
+                        let book =
+                            crate::zen::sources::find_in_library(&self.store, &cbz, &display_title, &manga.author)
+                                .unwrap_or_else(|| rakuyomi::book_for_cbz(cbz, &manga, &ch));
                         return Action::OpenBook(Box::new(book));
+                    }
+                    let dl_key = format!("{}|{}", manga.id, ch.id);
+                    if !self.downloading.insert(dl_key) {
+                        cx.toast("Already downloading this chapter…", None);
+                        return Action::None;
                     }
                     let (store, cfg) = (self.store.clone(), self.cfg.clone());
                     cx.toast(format!("Downloading {}…", ch.display_title()), None);
+                    self.rows(cx.theme);
                     self.start_wifi_job("rakuyomi download", move || {
-                        let res = rakuyomi::download_chapter(&store, &cfg, &manga, &ch);
+                        let res = rakuyomi::download_chapter(&store, &cfg, &manga, &ch).map(|path| {
+                            let indexed =
+                                crate::zen::sources::register_in_library(&store, &path, &display_title, &manga.author)
+                                    .map(Box::new);
+                            (path, indexed)
+                        });
                         Done::Downloaded(Box::new((manga, ch)), res)
                     });
                 }
@@ -387,6 +447,13 @@ impl Screen for RakuyomiScreen {
         if !self.keyboard.visible {
             return false;
         }
+        if matches!(input, TextInput::Dismiss) {
+            self.keyboard.visible = false;
+            self.field.focused = false;
+            self.reset_search_field();
+            cx.redraw();
+            return true;
+        }
         if matches!(input, TextInput::Submit) {
             let val = self.field.value().trim().to_owned();
             self.keyboard.visible = false;
@@ -397,19 +464,22 @@ impl Screen for RakuyomiScreen {
                         self.tab = MangaTab::Search;
                         self.tabs.selected = 2;
                         self.selected = None;
+                        self.page.list.page = 0;
                         self.search_results = None;
+                        self.searching = true;
+                        self.search_gen = self.search_gen.wrapping_add(1);
+                        let epoch = self.search_gen;
                         let cfg = self.cfg.clone();
-                        self.start_wifi_job("rakuyomi search", move || Done::Search(rakuyomi::search(&cfg, &val)));
+                        self.start_wifi_job("rakuyomi search", move || {
+                            Done::Search(epoch, rakuyomi::search(&cfg, &val))
+                        });
                         self.rows(cx.theme);
                     }
                 }
                 InputMode::SuwayomiUrl => {
                     self.cfg.suwayomi_url = val;
                     let _ = self.cfg.save(&self.store);
-                    self.input_mode = InputMode::Search;
-                    self.field.placeholder = "Search manga…".into();
-                    self.field.set_value("");
-                    self.keyboard.set_submit("Search");
+                    self.reset_search_field();
                     self.popular = None;
                     cx.toast("Saved Suwayomi URL", Some(Icon::Check));
                     self.rows(cx.theme);
@@ -442,9 +512,12 @@ impl Screen for RakuyomiScreen {
                     self.popular = Some(res.map_err(|e| failed(&e)));
                     self.rows(cx.theme);
                 }
-                Done::Search(res) => {
-                    self.search_results = Some(res.map_err(|e| failed(&e)));
-                    self.rows(cx.theme);
+                Done::Search(epoch, res) => {
+                    if epoch == self.search_gen {
+                        self.searching = false;
+                        self.search_results = Some(res.map_err(|e| failed(&e)));
+                        self.rows(cx.theme);
+                    }
                 }
                 Done::Chapters(id, res) => {
                     if self.selected.as_ref().is_some_and(|m| m.id == id) {
@@ -452,14 +525,19 @@ impl Screen for RakuyomiScreen {
                         self.rows(cx.theme);
                     }
                 }
-                Done::Downloaded(pair, Ok(path)) => {
+                Done::Downloaded(pair, Ok((path, indexed))) => {
                     let (manga, ch) = *pair;
+                    self.downloading.remove(&format!("{}|{}", manga.id, ch.id));
                     cx.toast(format!("Opening {}…", ch.display_title()), Some(Icon::Check));
-                    self.open_next = Some(rakuyomi::book_for_cbz(path, &manga, &ch));
+                    self.open_next =
+                        Some(indexed.map(|b| *b).unwrap_or_else(|| rakuyomi::book_for_cbz(path, &manga, &ch)));
                     self.rows(cx.theme);
                 }
-                Done::Downloaded(_, Err(e)) => {
+                Done::Downloaded(pair, Err(e)) => {
+                    let (manga, ch) = *pair;
+                    self.downloading.remove(&format!("{}|{}", manga.id, ch.id));
                     cx.toast(format!("Download failed: {}", failed(&e)), None);
+                    self.rows(cx.theme);
                 }
             }
             cx.redraw();

@@ -6,9 +6,13 @@
 //!   Locations, Terms, History), spoiler-free position lock toggle, search,
 //!   detail view, and manual entry creation.
 use super::Page;
+use crate::dictionary::{Block, BlockKind};
 use crate::geom::Rect;
 use crate::gfx::{Family, HAlign, Icon, TextStyle, Weight};
+use crate::i18n::L10n;
 use crate::platform::{KeyAction, TextInput};
+use crate::screens::dictionary::styled_blocks;
+use crate::screens::paged_text::PagedText;
 use crate::screens::{Action, EventCx, Screen};
 use crate::store::Store;
 use crate::ui::gesture::Gesture;
@@ -26,12 +30,14 @@ pub enum PopupEvent {
 
 /// Compact in-reader X-Ray lookup popup.
 pub struct XRayPopup {
+    screen: Rect,
     sheet: Sheet,
     query: String,
     cache: XRayCache,
     pos: Option<ReadingPosition>,
     entity: ResolvedEntity,
-    text_rect: Rect,
+    meta_rect: Rect,
+    text: PagedText,
     link_rects: Vec<(String, Rect)>,
     dict_btn: Button,
     browse_btn: Button,
@@ -48,19 +54,51 @@ impl XRayPopup {
     ) -> Self {
         let h = (screen.h * 3 / 5).max(t.mm(85.0)).min(screen.h - t.top_bar);
         let sheet = Sheet::open(entity.name.clone(), h, screen, t);
+        let text = Self::build_text(&entity, t);
         let mut popup = Self {
+            screen,
             sheet,
             query,
             cache,
             pos,
             entity,
-            text_rect: Rect::default(),
+            meta_rect: Rect::default(),
+            text,
             link_rects: Vec::new(),
             dict_btn: Button::new("Dictionary", ButtonKind::Secondary),
             browse_btn: Button::new("Browse X-Ray", ButtonKind::Primary),
         };
         popup.place(t);
         popup
+    }
+
+    fn build_text(entity: &ResolvedEntity, t: &Theme) -> PagedText {
+        let mut raw = Vec::new();
+        if !entity.aliases.is_empty() {
+            raw.push(Block::plain(format!("Also known as: {}", entity.aliases.join(", "))));
+        }
+        if !entity.description.is_empty() {
+            raw.push(Block::plain(entity.description.clone()));
+        }
+        if !entity.changes.is_empty() {
+            raw.push(Block { kind: BlockKind::Heading, text: "Story updates".into(), spans: Vec::new(), depth: 0 });
+            for ch in &entity.changes {
+                raw.push(Block::plain(format!("• {ch}")));
+            }
+        }
+        let blocks = styled_blocks(&raw, t, L10n::default()).collect();
+        PagedText::new(blocks, "xray entity")
+    }
+
+    fn meta_line(&self) -> String {
+        let mut meta = vec![self.entity.kind.label().to_owned()];
+        if !self.entity.role.is_empty() {
+            meta.push(self.entity.role.clone());
+        }
+        if !self.entity.status.is_empty() {
+            meta.push(self.entity.status.clone());
+        }
+        meta.join(" · ")
     }
 
     fn place(&mut self, t: &Theme) {
@@ -71,54 +109,38 @@ impl XRayPopup {
         self.dict_btn.place(Rect::new(c.x, btn_y, w, t.button_h), t);
         self.browse_btn.place(Rect::new(c.right() - w, btn_y, w, t.button_h), t);
 
+        let meta_h = t.mm(5.4);
+        self.meta_rect = Rect::new(c.x, c.y, c.w, meta_h);
+        let body_top = self.meta_rect.bottom() + t.mm(1.5);
+
         self.link_rects.clear();
-        let mut links_h = 0;
-        if !self.entity.links.is_empty() {
-            let row_h = t.mm(7.5);
-            let shown = self.entity.links.len().min(3);
-            links_h = shown as i32 * row_h + t.mm(2.0);
-            let start_y = btn_y - links_h - t.mm(2.0);
+        let min_text_h = t.mm(24.0);
+        let avail_above_btns = (btn_y - body_top - t.mm(3.0)).max(0);
+        let row_h = t.mm(7.2);
+        let max_links = ((avail_above_btns - min_text_h) / row_h).clamp(0, 3) as usize;
+        let shown = self.entity.links.len().min(max_links);
+        let links_h = if shown > 0 { shown as i32 * row_h + t.mm(1.5) } else { 0 };
+        if shown > 0 {
+            let start_y = btn_y - links_h - t.mm(1.5);
             for (i, (name, _)) in self.entity.links.iter().take(shown).enumerate() {
                 self.link_rects.push((name.clone(), Rect::new(c.x, start_y + i as i32 * row_h, c.w, row_h)));
             }
         }
-        self.text_rect = Rect::new(c.x, c.y, c.w, (btn_y - links_h - c.y - t.mm(3.0)).max(t.mm(16.0)));
+        let text_bottom = if shown > 0 { btn_y - links_h - t.mm(2.5) } else { btn_y - t.mm(2.5) };
+        let text_rect = Rect::new(c.x, body_top, c.w, (text_bottom - body_top).max(1));
+        self.text.place(text_rect, t);
     }
 
     pub fn rect(&self) -> Rect {
         self.sheet.rect()
     }
 
-    pub fn draw(&self, cx: &mut DrawCx) {
+    pub fn draw(&mut self, cx: &mut DrawCx) {
         self.sheet.draw(cx);
         let t = cx.theme;
-        let mut body = String::new();
-        let mut meta = Vec::new();
-        meta.push(self.entity.kind.label().to_owned());
-        if !self.entity.role.is_empty() {
-            meta.push(self.entity.role.clone());
-        }
-        if !self.entity.status.is_empty() {
-            meta.push(self.entity.status.clone());
-        }
-        if !meta.is_empty() {
-            body.push_str(&meta.join(" · "));
-            body.push('\n');
-        }
-        if !self.entity.aliases.is_empty() {
-            body.push_str("Also known as: ");
-            body.push_str(&self.entity.aliases.join(", "));
-            body.push('\n');
-        }
-        if !self.entity.description.is_empty() {
-            body.push('\n');
-            body.push_str(&self.entity.description);
-        }
-        for ch in &self.entity.changes {
-            body.push_str("\n• ");
-            body.push_str(ch);
-        }
-        cx.paragraph(&body, t.body, self.text_rect, HAlign::Left);
+        cx.line(&self.meta_line(), t.small.gray(INK2), self.meta_rect, HAlign::Left);
+        cx.hline(self.meta_rect.bottom() + t.mm(0.5), self.meta_rect.x, self.meta_rect.right(), t.hairline, LINE);
+        self.text.draw(cx);
 
         for (i, (name, rect)) in self.link_rects.iter().enumerate() {
             let rel = self.entity.links.get(i).map_or("", |(_, r)| r.as_str());
@@ -139,6 +161,7 @@ impl XRayPopup {
         if self.sheet.on_gesture(g) {
             return Some(PopupEvent::Close);
         }
+        self.text.on_gesture(g);
         if self.dict_btn.on_gesture(g) {
             return Some(PopupEvent::FallbackDictionary(self.query.clone()));
         }
@@ -150,7 +173,9 @@ impl XRayPopup {
                 if rect.contains(p)
                     && let Some(target) = self.cache.lookup(name, self.pos.as_ref())
                 {
-                    self.sheet = Sheet::open(target.name.clone(), self.sheet.rect().h, Rect::new(0, 0, self.sheet.rect().right(), self.sheet.rect().bottom()), t);
+                    let h = (self.screen.h * 3 / 5).max(t.mm(85.0)).min(self.screen.h - t.top_bar);
+                    self.sheet = Sheet::open(target.name.clone(), h, self.screen, t);
+                    self.text = Self::build_text(&target, t);
                     self.entity = target;
                     self.place(t);
                     return None;
@@ -216,14 +241,16 @@ impl XRayScreen {
         let pos = pos.or_else(xray::reading_position);
         let (cache, title) = match &pos {
             Some(p) => {
-                let loaded = xray::load(&store, &p.book_id, p.book_path.as_deref())
-                    .map(|(c, _)| c)
-                    .unwrap_or_else(|| XRayCache {
-                        book_title: p.book_title.clone(),
-                        author: p.book_author.clone(),
-                        ..XRayCache::default()
+                let loaded =
+                    xray::load(&store, &p.book_id, p.book_path.as_deref()).map(|(c, _)| c).unwrap_or_else(|| {
+                        XRayCache {
+                            book_title: p.book_title.clone(),
+                            author: p.book_author.clone(),
+                            ..XRayCache::default()
+                        }
                     });
-                let title = if p.book_title.is_empty() { "X-Ray".to_owned() } else { format!("X-Ray · {}", p.book_title) };
+                let title =
+                    if p.book_title.is_empty() { "X-Ray".to_owned() } else { format!("X-Ray · {}", p.book_title) };
                 (loaded, title)
             }
             None => (XRayCache::default(), "X-Ray".to_owned()),
@@ -258,6 +285,16 @@ impl XRayScreen {
 
     fn effective_pos(&self) -> Option<&ReadingPosition> {
         if self.spoiler_free { self.pos.as_ref() } else { None }
+    }
+
+    fn reset_prompt(&mut self) {
+        if self.prompt != EntryPrompt::Filter {
+            self.prompt = EntryPrompt::Filter;
+            self.pending_name.clear();
+            self.field.placeholder = "Filter X-Ray…".into();
+            self.field.set_value("");
+            self.keyboard.set_submit("Done");
+        }
     }
 
     fn rows(&mut self, t: &Theme) {
@@ -315,12 +352,10 @@ impl XRayScreen {
             items.push(BrowseItem::AddEntry);
         }
 
-        let filter = if self.prompt == EntryPrompt::Filter {
-            self.field.value().trim().to_lowercase()
-        } else {
-            String::new()
-        };
+        let filter =
+            if self.prompt == EntryPrompt::Filter { self.field.value().trim().to_lowercase() } else { String::new() };
         let pos = self.effective_pos();
+        let mut data_count = 0usize;
 
         match self.tab {
             TabKind::Timeline => {
@@ -335,6 +370,7 @@ impl XRayScreen {
                     let title = if ev.chapter.is_empty() { "Event".to_owned() } else { ev.chapter.clone() };
                     rows.push(Row::new(title).sub(ev.event));
                     items.push(BrowseItem::Event);
+                    data_count += 1;
                 }
             }
             other => {
@@ -360,11 +396,12 @@ impl XRayScreen {
                     };
                     rows.push(Row::new(ent.name.clone()).sub(sub).chevron());
                     items.push(BrowseItem::Entity(ent));
+                    data_count += 1;
                 }
             }
         }
 
-        if items.len() <= 2 {
+        if data_count == 0 {
             let note = if self.pos.is_none() {
                 "Open a book first to browse its X-Ray guide (compatible with xray_cache.json)."
             } else {
@@ -387,7 +424,13 @@ impl XRayScreen {
             page_hint: (pos.page > 0).then_some(pos.page),
             ..PositionGate::default()
         });
-        let entity = Entity { name: name.clone(), description: desc, visible_from: gate, source: "zenverso".into(), ..Entity::default() };
+        let entity = Entity {
+            name: name.clone(),
+            description: desc,
+            visible_from: gate,
+            source: "zenverso".into(),
+            ..Entity::default()
+        };
         match self.tab {
             TabKind::Characters => self.cache.characters.push(entity),
             TabKind::Locations => self.cache.locations.push(entity),
@@ -428,6 +471,9 @@ impl Screen for XRayScreen {
         if let Some(idx) = self.tabs.on_gesture(&g) {
             self.tab = TabKind::from_index(idx);
             self.selected = None;
+            self.keyboard.visible = false;
+            self.field.focused = false;
+            self.reset_prompt();
             self.page.list.page = 0;
             self.rows(cx.theme);
             return Action::None;
@@ -484,6 +530,13 @@ impl Screen for XRayScreen {
         if !self.keyboard.visible {
             return false;
         }
+        if matches!(input, TextInput::Dismiss) {
+            self.keyboard.visible = false;
+            self.field.focused = false;
+            self.reset_prompt();
+            cx.redraw();
+            return true;
+        }
         if matches!(input, TextInput::Submit) {
             let val = self.field.value().trim().to_owned();
             match self.prompt {
@@ -494,9 +547,7 @@ impl Screen for XRayScreen {
                 }
                 EntryPrompt::AddName => {
                     if val.is_empty() {
-                        self.prompt = EntryPrompt::Filter;
-                        self.field.placeholder = "Filter X-Ray…".into();
-                        self.keyboard.set_submit("Done");
+                        self.reset_prompt();
                         self.keyboard.visible = false;
                         self.field.focused = false;
                     } else {
@@ -509,10 +560,7 @@ impl Screen for XRayScreen {
                 }
                 EntryPrompt::AddDesc => {
                     let name = std::mem::take(&mut self.pending_name);
-                    self.prompt = EntryPrompt::Filter;
-                    self.field.placeholder = "Filter X-Ray…".into();
-                    self.field.set_value("");
-                    self.keyboard.set_submit("Done");
+                    self.reset_prompt();
                     self.keyboard.visible = false;
                     self.field.focused = false;
                     if !name.is_empty() {
